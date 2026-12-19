@@ -1,0 +1,163 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Build release APK bertanda tangan (butuh secrets keystore)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pembeli
+            dir: .
+          - name: penjual
+            dir: penjual
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-37" \
+            "build-tools;37.0.0" \
+            "ndk;29.0.13846066"
+          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/29.0.13846066" >> "$GITHUB_ENV"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.dir }}/src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Generate app icons
+        run: npx tauri icon public/icons/sukantin-icon.svg
+
+      - name: Initialize Android project
+        run: npx tauri android init --ci
+
+      - name: Add camera permission to AndroidManifest
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          text = path.read_text()
+          marker = '<uses-permission android:name="android.permission.CAMERA" />'
+          if marker not in text:
+              start = text.index("<manifest")
+              end = text.index(">", start) + 1
+              text = text[:end] + "\n    " + marker + text[end:]
+              path.write_text(text)
+          print(path.read_text())
+          PY
+
+      - name: Build debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.release != true }}
+        run: npx tauri android build --debug --apk
+
+      - name: Prepare release signing
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi. Lihat docs/RENCANA-PRODUK.md bagian rilis."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
+          cat > src-tauri/gen/android/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/upload-keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src-tauri/gen/android/app/build.gradle.kts")
+          text = path.read_text()
+          if "signingConfigs.getByName(\"release\")" not in text:
+              signing = """
+                  signingConfigs {
+                      create("release") {
+                          val props = java.util.Properties()
+                          rootProject.file("keystore.properties").inputStream().use { props.load(it) }
+                          storeFile = file(props.getProperty("storeFile"))
+                          storePassword = props.getProperty("storePassword")
+                          keyAlias = props.getProperty("keyAlias")
+                          keyPassword = props.getProperty("keyPassword")
+                      }
+                  }
+          """
+              anchor = "    buildTypes {"
+              release_anchor = '        getByName("release") {'
+              if text.count(anchor) != 1 or text.count(release_anchor) != 1:
+                  raise SystemExit("Struktur build.gradle.kts Tauri berubah. Sesuaikan langkah signing di workflow.")
+              text = text.replace(anchor, signing + "\n" + anchor, 1)
+              text = text.replace(
+                  release_anchor,
+                  release_anchor + '\n            signingConfig = signingConfigs.getByName("release")',
+                  1,
+              )
+              path.write_text(text)
+          PY
+
+      - name: Build release APK
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
+        run: npx tauri android build --apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sukantin-apk-${{ matrix.name }}-${{ github.ref_name }}-${{ github.run_number }}
+          path: ${{ matrix.dir }}/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30

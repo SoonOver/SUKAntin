@@ -1,7 +1,8 @@
-const CACHE_NAME = 'sukantin-shell-v2';
+const CACHE_NAME = 'sukantin-shell-v3';
 const PRECACHE = [
   '/',
   '/manifest.webmanifest',
+  '/fonts/plus-jakarta-sans-var.woff2',
   '/icons/sukantin-icon.svg',
   '/icons/sukantin-192.png',
   '/icons/sukantin-512.png',

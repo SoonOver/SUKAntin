@@ -97,8 +97,22 @@ export const money = (amount, spaced = false) => {
   return `Rp${spaced ? ' ' : ''}${formatted}`;
 };
 
-export const getStall = (id) => stalls.find((stall) => stall.id === id);
-export const getItem = (id) => menuItems.find((item) => item.id === id);
+const stallById = new Map(stalls.map((stall) => [stall.id, stall]));
+const itemById = new Map(menuItems.map((item) => [item.id, item]));
+
+export const getStall = (id) => stallById.get(id);
+export const getItem = (id) => itemById.get(id);
+
+export const applyCatalog = (nextStalls, nextItems) => {
+  if (!Array.isArray(nextStalls) || !Array.isArray(nextItems) || !nextStalls.length || !nextItems.length) return false;
+  stalls.splice(0, stalls.length, ...nextStalls);
+  menuItems.splice(0, menuItems.length, ...nextItems);
+  stallById.clear();
+  for (const stall of stalls) stallById.set(stall.id, stall);
+  itemById.clear();
+  for (const item of menuItems) itemById.set(item.id, item);
+  return true;
+};
 
 export const safeParse = (key, fallback) => {
   try {

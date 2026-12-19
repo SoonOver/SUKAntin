@@ -1,0 +1,16 @@
+[package]
+name = "sukantin-penjual"
+version = "1.2.0"
+description = "SUKAntin Penjual - aplikasi pemesanan kantin kampus"
+authors = ["SUKAntin"]
+edition = "2021"
+
+[lib]
+name = "sukantin_penjual_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

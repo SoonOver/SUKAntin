@@ -1,3 +1,15 @@
 node_modules/
 dist/
 SUKA.zip
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+penjual/node_modules/
+penjual/dist/
+penjual/src-tauri/target/
+penjual/src-tauri/gen/android/.gradle/
+penjual/src-tauri/gen/android/build/
+penjual/src-tauri/gen/android/app/build/

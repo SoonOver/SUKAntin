@@ -8,7 +8,8 @@ import {
   Sparkles, Star, Store, Trash2, TriangleAlert, UserRound, Utensils, Wifi, WifiOff,
   X, CircleHelp, Camera, CookingPot, ThumbsUp, LogOut,
 } from 'lucide-react';
-import { getItem, getStall, menuItems, money, orderStatusMeta, paymentMethods, safeParse, safeStore, stalls } from './data.js';
+import { applyCatalog, getItem, getStall, menuItems, money, orderStatusMeta, paymentMethods, safeParse, safeStore, stalls } from './data.js';
+import { deleteAllOrders, fetchOrders, fetchPayment, loadCatalog, saveOrder, saveRating as saveRatingRemote, startMidtransPayment, subscribeOrders } from './backend.js';
 import './style.css';
 
 const STORAGE = {
@@ -31,7 +32,10 @@ const normalizeCart = (saved) => {
   }));
 };
 
-const shortDate = (time) => new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(time));
+const timeFormatter = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' });
+const dateFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const IS_TAURI = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.isTauri);
+const shortDate = (time) => dateFormatter.format(new Date(time));
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]?.toUpperCase()).join('') || 'S';
 
@@ -54,7 +58,7 @@ function StatusBar() {
   }, []);
   return (
     <div className="status-bar" aria-hidden="true">
-      <span>{new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(now)}</span>
+      <span>{timeFormatter.format(now)}</span>
       <span className="status-icons"><Signal size={14} strokeWidth={2.4} /><Wifi size={15} strokeWidth={2.4} /><BatteryFull size={17} strokeWidth={2.2} /></span>
     </div>
   );
@@ -319,6 +323,8 @@ function App() {
   const [paymentMethod, setPaymentMethod] = useState('QRIS');
   const [paymentExpiresAt, setPaymentExpiresAt] = useState(null);
   const [paymentSeconds, setPaymentSeconds] = useState(600);
+  const [midtransPayment, setMidtransPayment] = useState(null);
+  const [catalogVersion, setCatalogVersion] = useState(0);
   const paymentExpiredForRef = useRef(null);
   const [selectedTable, setSelectedTable] = useState(() => { const value = safeParse(STORAGE.table, null); return Number.isInteger(value) && value > 0 && value < 100 ? value : null; });
   const [pendingTable, setPendingTable] = useState(null);
@@ -343,6 +349,8 @@ function App() {
   const pageStackRef = useRef(['home']);
   const modalRef = useRef(null);
   const toastTimer = useRef(null);
+  const syncedOrdersRef = useRef(new Map());
+  const initialOrdersRef = useRef(orders);
 
   const cartLines = useMemo(() => Object.entries(cart).flatMap(([id, line]) => {
     const item = getItem(id);
@@ -350,7 +358,7 @@ function App() {
     const qty = typeof line === 'number' ? line : Number(line?.qty || 0);
     if (!qty) return [];
     return [{ item, qty, note: typeof line?.note === 'string' ? line.note : '' }];
-  }), [cart]);
+  }), [cart, catalogVersion]);
   const cartCount = useMemo(() => cartLines.reduce((total, line) => total + line.qty, 0), [cartLines]);
   const cartTotal = useMemo(() => cartLines.reduce((total, line) => total + line.item.price * line.qty, 0), [cartLines]);
   const cartStallIds = useMemo(() => [...new Set(cartLines.map((line) => line.item.stall))], [cartLines]);
@@ -360,6 +368,48 @@ function App() {
 
   useEffect(() => safeStore(STORAGE.cart, cart), [cart]);
   useEffect(() => safeStore(STORAGE.orders, orders), [orders]);
+
+  useEffect(() => {
+    for (const order of orders) {
+      const serialized = JSON.stringify(order);
+      if (syncedOrdersRef.current.get(order.id) === serialized) continue;
+      syncedOrdersRef.current.set(order.id, serialized);
+      saveOrder(order).catch(() => { /* Offline: data tetap tersimpan di perangkat. */ });
+    }
+  }, [orders]);
+
+  useEffect(() => {
+    let active = true;
+    loadCatalog().then(({ stalls: remoteStalls, items: remoteItems }) => {
+      if (!active) return;
+      if (applyCatalog(remoteStalls, remoteItems)) setCatalogVersion((value) => value + 1);
+    }).catch(() => { /* Katalog lokal tetap dipakai saat offline. */ });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshOrders = async () => {
+      try {
+        const remoteOrders = await fetchOrders();
+        if (!active) return;
+        for (const order of remoteOrders) syncedOrdersRef.current.set(order.id, JSON.stringify(order));
+        setOrders(remoteOrders);
+      } catch { /* Offline: daftar lokal tetap dipakai. */ }
+    };
+    (async () => {
+      for (const order of initialOrdersRef.current) {
+        try {
+          await saveOrder(order);
+          syncedOrdersRef.current.set(order.id, JSON.stringify(order));
+        } catch { /* Offline: coba lagi lewat efek sinkronisasi. */ }
+      }
+      await refreshOrders();
+    })();
+    let unsubscribe = () => {};
+    try { unsubscribe = subscribeOrders(() => { refreshOrders(); }); } catch { /* Realtime tidak tersedia. */ }
+    return () => { active = false; unsubscribe(); };
+  }, []);
   useEffect(() => safeStore(STORAGE.favorites, favorites), [favorites]);
   useEffect(() => safeStore(STORAGE.ratings, ratings), [ratings]);
   useEffect(() => safeStore(STORAGE.profile, profileName), [profileName]);
@@ -401,7 +451,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    if ('serviceWorker' in navigator && import.meta.env.PROD && !IS_TAURI) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
     const installHandler = (event) => {
@@ -491,6 +541,33 @@ function App() {
     }
   }, [navigate]);
 
+  useEffect(() => {
+    if (page !== 'payment' || !midtransPayment) return undefined;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const payment = await fetchPayment(midtransPayment.orderId);
+        if (stopped || !payment) return;
+        if (payment.status === 'PAID') {
+          stopped = true;
+          setOrders((previous) => previous.map((order) => order.id === midtransPayment.orderId ? { ...order, paymentStatus: 'LUNAS' } : order));
+          setPaymentExpiresAt(null);
+          setMidtransPayment(null);
+          navigate('orderDetail');
+          openModal('paymentSuccess', { orderId: midtransPayment.orderId });
+        } else if (payment.status === 'FAILED') {
+          stopped = true;
+          setPaymentExpiresAt(null);
+          setMidtransPayment(null);
+          openModal('paymentFail');
+        }
+      } catch { /* Coba lagi di putaran berikutnya. */ }
+    };
+    poll();
+    const timer = window.setInterval(poll, 3000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [page, midtransPayment, navigate, openModal]);
+
   const openSearch = (initial = '') => {
     setReturnPage(page === 'search' ? returnPage : page);
     setSearchQuery(initial);
@@ -561,9 +638,9 @@ function App() {
   const getOrderStallIds = (order) => order?.stallIds || [...new Set(getOrderLines(order).map((line) => line.item.stall))];
   const setOrder = (orderId, change) => setOrders((previous) => previous.map((order) => order.id === orderId ? { ...order, ...change } : order));
 
-  const createOrder = (method, paid) => {
+  const createOrder = (method, paid, forcedId = null) => {
     if (!cartLines.length) return null;
-    const id = `SK-${Date.now().toString().slice(-7)}`;
+    const id = forcedId || `SK-${Date.now().toString().slice(-7)}`;
     const createdAt = Date.now();
     const order = {
       id,
@@ -571,7 +648,7 @@ function App() {
       stallIds: cartStallIds,
       status: 'DITERIMA',
       paymentMethod: method,
-      paymentStatus: paid ? 'LUNAS' : method === 'TUNAI' ? 'BELUM_BAYAR' : 'MENUNGGU',
+      paymentStatus: paid ? 'LUNAS' : 'BELUM_LUNAS',
       cashPayments: method === 'TUNAI' ? Object.fromEntries(cartStallIds.map((stallId) => [stallId, false])) : {},
       table: selectedTable,
       total: cartTotal,
@@ -584,10 +661,27 @@ function App() {
     return order;
   };
 
-  const proceedToPayment = () => {
+  const proceedToPayment = async () => {
     if (!cartLines.length) return;
+    const draftId = `SK-${Date.now().toString().slice(-7)}`;
+    let gateway = null;
+    try {
+      gateway = await startMidtransPayment({ orderId: draftId, grossAmount: cartTotal, method: paymentMethod, customerName: profileName.trim() || undefined });
+    } catch { gateway = null; }
+    if (gateway?.configured && gateway.redirect_url) {
+      const order = createOrder(paymentMethod, false, draftId);
+      if (!order) return;
+      setMidtransPayment({ orderId: order.id, redirectUrl: gateway.redirect_url });
+      paymentExpiredForRef.current = null;
+      setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
+      setPaymentSeconds(600);
+      setModal(null);
+      navigate('payment');
+      return;
+    }
     const expiresAt = Date.now() + 10 * 60 * 1000;
     paymentExpiredForRef.current = null;
+    setMidtransPayment(null);
     setPaymentExpiresAt(expiresAt);
     setPaymentSeconds(600);
     setModal(null);
@@ -597,6 +691,7 @@ function App() {
   const completeDigitalPayment = () => {
     const order = createOrder(paymentMethod, true);
     if (!order) return;
+    setMidtransPayment(null);
     setPaymentExpiresAt(null);
     navigate('orderDetail');
     openModal('paymentSuccess', { orderId: order.id });
@@ -610,6 +705,7 @@ function App() {
   };
 
   const cancelDigitalPayment = () => {
+    setMidtransPayment(null);
     setPaymentExpiresAt(null);
     setPaymentSeconds(600);
     navigate('checkout');
@@ -681,6 +777,7 @@ function App() {
       return;
     }
     const entry = { ...ratingTarget, stars: ratingStars, comment: ratingComment.trim(), createdAt: Date.now() };
+    saveRatingRemote(entry).catch(() => { /* Rating tersimpan lokal bila offline. */ });
     setRatings((previous) => [...previous.filter((rating) => !(rating.orderId === entry.orderId && rating.stallId === entry.stallId)), entry]);
     navigate('orders');
     openModal('ratingSent', { entry });
@@ -698,6 +795,20 @@ function App() {
       navigate(targetPage);
     } else if (page === 'scan') {
       backTo(targetPage);
+    }
+  };
+
+  const shareOrder = async (order) => {
+    const text = `Pesanan ${order.id} · ${money(order.total)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Pesanan SUKAntin', text });
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      notify('Nomor pesanan disalin.');
+    } catch (error) {
+      if (error?.name !== 'AbortError') notify(text);
     }
   };
 
@@ -721,6 +832,8 @@ function App() {
 
   const clearLocalData = () => {
     setCart({}); setOrders([]); setFavorites([]); setRatings([]); setSelectedTable(null); setActiveOrderId(null);
+    syncedOrdersRef.current.clear();
+    deleteAllOrders().catch(() => { /* Data lokal tetap direset walau offline. */ });
     try { Object.values(STORAGE).forEach((key) => window.localStorage.removeItem(key)); } catch { /* State reset still works when storage is unavailable. */ }
     setProfileName(''); setNotificationsEnabled(true); setModal(null); navigate('home');
     notify('Data demo SUKAntin sudah direset.');
@@ -739,7 +852,7 @@ function App() {
     if (sortOrder === 'fast') items = [...items].sort((a, b) => a.prepMinutes - b.prepMinutes);
     if (sortOrder === 'popular') items = [...items].sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)));
     return items;
-  }, [menuQuery, stallFilter, categoryFilter, sortOrder, showAvailableOnly]);
+  }, [menuQuery, stallFilter, categoryFilter, sortOrder, showAvailableOnly, catalogVersion]);
 
   const filteredSearch = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase('id-ID');
@@ -749,7 +862,7 @@ function App() {
       const fullText = `${item.name} ${item.description} ${stall?.name} ${stall?.category}`.toLocaleLowerCase('id-ID');
       return fullText.includes(query) && (searchStall === 'all' || item.stall === searchStall);
     });
-  }, [searchQuery, searchStall]);
+  }, [searchQuery, searchStall, catalogVersion]);
 
   const favoriteItems = menuItems.filter((item) => favorites.includes(item.id));
   const pageBack = () => {
@@ -916,13 +1029,13 @@ function App() {
   const renderPaymentPage = () => (
     <div className="standard-page payment-page">
       <PageHeader title={paymentMethod === 'QRIS' ? 'Pembayaran QRIS' : 'Transfer Virtual Account'} onBack={pageBack} right={<span className="secure-mini"><ShieldCheck size={14} /> Aman</span>} />
-      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(cartTotal)}</strong><small>Nomor pesanan akan dibuat setelah pembayaran terkonfirmasi.</small></div>
+      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(cartTotal)}</strong><small>{midtransPayment ? `Pesanan ${midtransPayment.orderId} menunggu pembayaran.` : 'Nomor pesanan akan dibuat setelah pembayaran terkonfirmasi.'}</small></div>
       <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>
-      {paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
-      <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>
-      <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>
-      <button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
-      <p className="secure-note"><ShieldCheck size={14} /> Pembayaran simulasi. Tidak ada uang yang ditagihkan.</p>
+      {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={() => window.open(midtransPayment.redirectUrl, '_blank')}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
+      {!midtransPayment && <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>}
+      {!midtransPayment && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
+      {!midtransPayment && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
+      <p className="secure-note"><ShieldCheck size={14} /> Pembayaran simulasi. Tidak ada uang yang ditagihkan.</p></>}
     </div>
   );
 
@@ -960,7 +1073,7 @@ function App() {
     const allRated = stallIds.every((id) => ratings.some((rating) => rating.orderId === order.id && rating.stallId === id));
     return (
       <div className="standard-page order-detail-page">
-        <PageHeader title="Detail pesanan" onBack={pageBack} right={<button className="header-icon" type="button" onClick={() => { try { navigator.share?.({ title: 'Pesanan SUKAntin', text: `Pesanan ${order.id} · ${money(order.total)}` }); } catch { notify('Nomor pesanan siap dibagikan.'); } }} aria-label="Bagikan pesanan"><ArrowRight size={17} /></button>} />
+        <PageHeader title="Detail pesanan" onBack={pageBack} right={<button className="header-icon" type="button" onClick={() => shareOrder(order)} aria-label="Bagikan pesanan"><ArrowRight size={17} /></button>} />
         <div className={`order-status-hero tone-${status.tone}`}><span className="status-hero-icon">{order.status === 'SELESAI' ? <CheckCircle2 size={27} /> : order.status === 'SIAP' ? <PackageCheck size={27} /> : order.status === 'DIBATALKAN' ? <X size={26} /> : <CookingPot size={26} />}</span><div><span className="eyebrow">{order.id} · {shortDate(order.createdAt)}</span><h2>{status.label}</h2><p>{status.detail}</p></div></div>
         {order.status === 'MENUNGGU_PERSETUJUAN' && <div className="cancellation-pending-card"><div className="pending-title"><TriangleAlert size={17} /><b>Permintaan pembatalan ditinjau</b></div><p>Alasan: {order.cancellationReason}</p><span className="demo-hint">Mode demo · pilih hasil dari pihak kantin</span><div className="pending-actions"><button className="button button-secondary" type="button" onClick={() => resolveCancellation(order, false)}>Tolak pembatalan</button><button className="button button-danger" type="button" onClick={() => resolveCancellation(order, true)}>Setujui</button></div></div>}
         {order.status !== 'DIBATALKAN' && <div className="status-timeline">{[
@@ -1025,7 +1138,7 @@ function App() {
       <div className="profile-card"><div className="profile-avatar">{initials(profileDraft || profileName)}</div><div className="profile-copy"><span className="eyebrow">AKUN DI PERANGKAT INI</span><h2>{profileName || 'Teman kantin'}</h2><p>Perubahan tersimpan di HP ini.</p></div></div>
       <section className="profile-section"><div className="profile-section-title"><UserRound size={17} /><h3>Nama panggilan</h3></div><form className="profile-name-form" onSubmit={(event) => { event.preventDefault(); setProfileName(profileDraft.trim().slice(0, 32)); notify('Nama profil diperbarui.'); }}><input maxLength="32" placeholder="Contoh: Rani" value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} /><button className="button button-primary" type="submit">Simpan</button></form></section>
       <section className="profile-section"><div className="profile-section-title"><SettingsIcon /><h3>Preferensi</h3></div><button className="settings-row" type="button" onClick={() => setNotificationsEnabled((value) => !value)}><span className="settings-row-icon"><BellRing size={17} /></span><span><b>Pengingat pesanan</b><small>{notificationsEnabled ? 'Aktif di perangkat ini' : 'Nonaktif'}</small></span><span className={`toggle-switch ${notificationsEnabled ? 'on' : ''}`}><i /></span></button><button className="settings-row" type="button" onClick={() => navigate('favorites')}><span className="settings-row-icon"><Heart size={17} /></span><span><b>Menu favorit</b><small>{favorites.length} menu tersimpan</small></span><ChevronRight size={17} /></button></section>
-      <section className="profile-section install-section"><div className="profile-section-title"><Download size={17} /><h3>Aplikasi SUKAntin</h3></div><p>Pasang aplikasi agar lebih cepat dibuka dan tetap bisa melihat menu saat koneksi terbatas.</p><button className="button button-primary button-full" type="button" onClick={handleInstall}><Download size={16} /> Pasang di perangkat</button><div className="offline-status"><span className={online ? 'online-dot' : 'offline-dot'} />{online ? 'Koneksi aktif' : 'Sedang offline'} · data lokal tetap tersedia</div></section>
+      <section className="profile-section install-section"><div className="profile-section-title"><Download size={17} /><h3>Aplikasi SUKAntin</h3></div>{IS_TAURI ? <p>Kamu memakai aplikasi Android SUKAntin. Menu, keranjang, dan pesanan tersimpan di perangkat ini.</p> : <><p>Pasang aplikasi agar lebih cepat dibuka dan tetap bisa melihat menu saat koneksi terbatas.</p><button className="button button-primary button-full" type="button" onClick={handleInstall}><Download size={16} /> Pasang di perangkat</button></>}<div className="offline-status"><span className={online ? 'online-dot' : 'offline-dot'} />{online ? 'Koneksi aktif' : 'Sedang offline'} · data lokal tetap tersedia</div></section>
       <button className="reset-data-button" type="button" onClick={() => openModal('resetData')}><LogOut size={16} /> Reset data demo</button>
       <div className="profile-footnote"><ShieldCheck size={15} /><span>Keranjang, pesanan, dan rating disimpan secara lokal di browser ini.<br />SUKAntin versi 1.2.0 · Aplikasi demo<br />Foto stok: Pexels — Kelvin Agustinus & Gita Nu.</span></div>
     </div>
@@ -1062,7 +1175,7 @@ function App() {
         {modal.type === 'paymentSuccess' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">PEMBAYARAN TERVERIFIKASI · DEMO</span><h2>Berhasil dibayar!</h2><p>Pesanan <b>{modal.orderId}</b> sudah diteruskan ke kantin.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat status pesanan <ArrowRight size={16} /></button></div>}
         {modal.type === 'cashCreated' && <div className="simple-modal success-modal"><div className="modal-icon-wrap peach"><Banknote size={24} /></div><span className="eyebrow">PESANAN BERHASIL DIBUAT</span><h2>Bayar di kasir kantin</h2><p>Pesanan <b>{modal.orderId}</b> siap. Tunjukkan tagihan tunai di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat tagihan <ArrowRight size={16} /></button></div>}
         {modal.type === 'paymentFail' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={23} /></div><span className="eyebrow">SIMULASI PEMBAYARAN</span><h2>Pembayaran belum berhasil</h2><p>Jangan khawatir, pesananmu belum dibuat. Coba lagi sebelum waktu habis.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={closeModal}>Coba lagi</button><button className="text-button" type="button" onClick={() => openModal('cancelPayment')}>Batalkan pembayaran</button></div></div>}
-        {modal.type === 'paymentExpired' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Clock3 size={23} /></div><span className="eyebrow">BATAS WAKTU HABIS</span><h2>Kode pembayaran kedaluwarsa</h2><p>Waktu pembayaran sudah berakhir. Buat kode baru untuk melanjutkan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={() => { paymentExpiredForRef.current = null; setPaymentExpiresAt(Date.now() + 10 * 60 * 1000); setPaymentSeconds(600); closeModal(); }}>Buat kode baru <RefreshCw size={15} /></button><button className="text-button" type="button" onClick={() => navigate('checkout')}>Pilih metode lain</button></div></div>}
+        {modal.type === 'paymentExpired' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Clock3 size={23} /></div><span className="eyebrow">BATAS WAKTU HABIS</span><h2>Kode pembayaran kedaluwarsa</h2><p>Waktu pembayaran sudah berakhir. Buat kode baru untuk melanjutkan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={() => { if (midtransPayment) { setMidtransPayment(null); setPaymentExpiresAt(null); closeModal(); navigate('checkout'); return; } paymentExpiredForRef.current = null; setPaymentExpiresAt(Date.now() + 10 * 60 * 1000); setPaymentSeconds(600); closeModal(); }}>Buat kode baru <RefreshCw size={15} /></button><button className="text-button" type="button" onClick={() => navigate('checkout')}>Pilih metode lain</button></div></div>}
         {modal.type === 'paymentDemo' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Sparkles size={22} /></div><span className="eyebrow">MODE DEMO</span><h2>Coba alur pembayaran</h2><p>Pilih hasil simulasi. Tidak ada pembayaran sungguhan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={completeDigitalPayment}><Check size={16} /> Pembayaran sukses</button><button className="button button-secondary button-full" type="button" onClick={() => openModal('paymentFail')}>Simulasikan gagal</button><button className="button button-secondary button-full" type="button" onClick={() => { setPaymentExpiresAt(Date.now() + 250); closeModal(); }}>Simulasikan kedaluwarsa</button></div></div>}
         {modal.type === 'tableConfirm' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><MapPin size={23} /></div><span className="eyebrow">QR MEJA TERBACA</span><h2>Meja {modal.table} terdeteksi</h2><p>Pesananmu akan ditautkan ke Meja {modal.table}. Kamu masih bisa mengubahnya nanti.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={acceptTable}>Pakai Meja {modal.table}</button><button className="text-button" type="button" onClick={closeModal}>Pilih nanti</button></div></div>}
         {modal.type === 'cancelForm' && <div className="simple-modal cancel-form"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><span className="eyebrow">PESANAN {modalOrder?.id}</span><h2>Ajukan pembatalan?</h2><p>Permintaanmu akan dikirim ke kantin untuk ditinjau.</p><fieldset className="cancel-reasons"><legend>Pilih alasan pembatalan</legend>{['Salah menu / salah jumlah pesanan', 'Waktu tunggu pesanan terlalu lama', 'Lainnya (tulis alasan di bawah)'].map((reason) => <label key={reason} className={cancelReason === reason ? 'selected' : ''}><input type="radio" name="cancel-reason" value={reason} checked={cancelReason === reason} onChange={() => setCancelReason(reason)} /><span>{reason}</span></label>)}</fieldset>{cancelReason.startsWith('Lainnya') && <textarea maxLength="160" placeholder="Tulis alasanmu..." value={cancelOtherText} onChange={(event) => setCancelOtherText(event.target.value)} />}<div className="modal-action-stack"><button className="button button-danger button-full" type="button" disabled={cancelReason.startsWith('Lainnya') && !cancelOtherText.trim()} onClick={() => modalOrder && requestCancellation(modalOrder)}>Kirim permintaan</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Kembali</button></div></div>}
@@ -1081,7 +1194,7 @@ function App() {
   const navVisible = !['payment', 'scan', 'rating'].includes(page);
   const quickCartVisible = cartCount > 0 && !['cart', 'checkout', 'payment', 'scan', 'rating', 'profile', 'orderDetail'].includes(page);
   return (
-    <div className="app-background">
+    <div className={`app-background ${IS_TAURI ? 'is-tauri' : ''}`}>
       <div className="app-shell" data-page={page}>
         <StatusBar />
         {!online && <div className="offline-banner"><WifiOff size={15} /><span>Kamu sedang offline. Data lokal tetap bisa dibuka.</span></div>}

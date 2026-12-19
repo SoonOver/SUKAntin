@@ -54,16 +54,15 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages
+      - name: Configure Android SDK
         run: |
+          # Image runner ubuntu-latest sudah membawa platform, build-tools,
+          # dan NDK. Cukup terima lisensi dan arahkan NDK_HOME ke NDK bawaan,
+          # supaya tidak menebak nomor versi paket yang mungkin tidak ada.
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-37" \
-            "build-tools;37.0.0" \
-            "ndk;29.0.13846066"
           echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
-          echo "NDK_HOME=${ANDROID_HOME}/ndk/29.0.13846066" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+          echo "NDK: ${ANDROID_NDK_HOME}"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

@@ -452,7 +452,7 @@ function App() {
 
   useEffect(() => {
     if ('serviceWorker' in navigator && import.meta.env.PROD && !IS_TAURI) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
     }
     const installHandler = (event) => {
       event.preventDefault();

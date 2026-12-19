@@ -1,0 +1,71 @@
+name: Deploy Web Demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        env:
+          # Repo ini memakai format objek SHA-256; git init di runner harus
+          # mengikuti, kalau tidak fetch commit SHA-256 gagal.
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: init.defaultObjectFormat
+          GIT_CONFIG_VALUE_0: sha256
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            penjual/package-lock.json
+
+      - name: Build pembeli
+        run: |
+          npm ci
+          npm run build -- --base=/SUKAntin/
+
+      - name: Build penjual
+        working-directory: penjual
+        run: |
+          npm ci
+          npm run build -- --base=/SUKAntin/penjual/
+
+      - name: Assemble site
+        run: |
+          mkdir -p site/penjual
+          cp -r dist/. site/
+          cp -r penjual/dist/. site/penjual/
+          ls -la site site/penjual
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,11 +1,11 @@
 {
-  "id": "/",
+  "id": "./",
   "name": "SUKAntin — Pesan Kantin, Anti Ribet",
   "short_name": "SUKAntin",
   "description": "Aplikasi pemesanan makanan kantin kampus.",
   "lang": "id-ID",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#fffaf6",
@@ -13,19 +13,19 @@
   "categories": ["food", "shopping"],
   "icons": [
     {
-      "src": "/icons/sukantin-192.png",
+      "src": "icons/sukantin-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/icons/sukantin-512.png",
+      "src": "icons/sukantin-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/icons/sukantin-icon.svg",
+      "src": "icons/sukantin-icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"

@@ -1,29 +1,31 @@
-const CACHE_NAME = 'sukantin-shell-v3';
+const CACHE_NAME = 'sukantin-shell-v4';
+// URL relatif di-resolve terhadap lokasi sw.js, jadi works di subpath
+// (mis. GitHub Pages /SUKAntin/) maupun di root.
 const PRECACHE = [
-  '/',
-  '/manifest.webmanifest',
-  '/fonts/plus-jakarta-sans-var.woff2',
-  '/icons/sukantin-icon.svg',
-  '/icons/sukantin-192.png',
-  '/icons/sukantin-512.png',
-  '/images/hero-geprek.jpg',
-  '/images/stall-nasi.jpg',
-  '/images/stall-drinks.jpg',
-  '/images/stall-soup.jpg',
-  '/images/stall-snacks.jpg',
+  './',
+  './manifest.webmanifest',
+  './fonts/plus-jakarta-sans-var.woff2',
+  './icons/sukantin-icon.svg',
+  './icons/sukantin-192.png',
+  './icons/sukantin-512.png',
+  './images/hero-geprek.jpg',
+  './images/stall-nasi.jpg',
+  './images/stall-drinks.jpg',
+  './images/stall-soup.jpg',
+  './images/stall-snacks.jpg',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     await cache.addAll(PRECACHE);
-    const shellResponse = await fetch('/');
+    const shellResponse = await fetch('./');
     if (shellResponse.ok) {
-      await cache.put('/', shellResponse.clone());
+      await cache.put('./', shellResponse.clone());
       const shellHtml = await shellResponse.text();
       const assets = [...shellHtml.matchAll(/(?:src|href)="([^"]+)"/g)]
         .map((match) => match[1])
-        .filter((asset) => asset.startsWith('/assets/'));
+        .filter((asset) => asset.includes('/assets/'));
       await Promise.all(assets.map(async (asset) => {
         try {
           const response = await fetch(asset);
@@ -54,9 +56,9 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then((response) => {
       const copy = response.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
+      caches.open(CACHE_NAME).then((cache) => cache.put('./', copy));
       return response;
-    }).catch(() => caches.match('/')));
+    }).catch(() => caches.match('./')));
     return;
   }
 

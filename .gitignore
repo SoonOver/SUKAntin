@@ -1,6 +1,8 @@
 node_modules/
 dist/
 SUKA.zip
+apk/
+site/
 
 # Tauri
 src-tauri/target/

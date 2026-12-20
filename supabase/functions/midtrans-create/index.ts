@@ -144,61 +144,44 @@ const handle = async (req: Request): Promise<Response> => {
     return json({ error: 'Metode pembayaran tidak didukung Midtrans' }, 400);
   }
 
-  // 4. Simpan/refresh baris payments SEBELUM memanggil Midtrans, agar webhook
-  //    selalu menemukan baris pembayaran walau Snap gagal di tengah jalan.
-  const paymentQuery = `${supabaseUrl}/rest/v1/payments?order_id=eq.${encodeURIComponent(orderId)}&select=id,status&order=created_at.desc,id.desc&limit=1`;
-  const paymentResponse = await request(paymentQuery, {
+  // 4. Get-or-create atomik satu baris payment PENDING per pesanan lewat RPC
+  //    prepare_payment (service role). Index unik parsial + advisory lock
+  //    menjamin dua request bersamaan tidak membuat dua transaksi Midtrans.
+  const prepareResponse = await request(`${supabaseUrl}/rest/v1/rpc/prepare_payment`, {
+    method: 'POST',
     headers: { ...serviceHeaders, Accept: 'application/json' },
+    body: JSON.stringify({
+      p_order_id: orderId,
+      p_method: method,
+      p_gross_amount: grossAmount,
+    }),
   });
-  if (!paymentResponse.ok) return json({ error: 'Gagal membaca pembayaran' }, 502);
-
-  const paymentRows = await paymentResponse.json().catch(() => []);
-  const existingPayment: { id: string; status: string } | undefined = Array.isArray(paymentRows)
-    ? paymentRows[0]
-    : undefined;
-  if (existingPayment?.status === 'PAID') {
-    return json({ error: 'Pembayaran sudah lunas' }, 409);
+  if (!prepareResponse.ok) {
+    const prepareError = await prepareResponse.json().catch(() => null) as { message?: unknown } | null;
+    const prepareMessage = typeof prepareError?.message === 'string' ? prepareError.message : '';
+    if (prepareMessage.includes('SUDAH_LUNAS')) return json({ error: 'Pembayaran sudah lunas' }, 409);
+    if (prepareMessage.includes('PESANAN_DIBATALKAN')) return json({ error: 'Pesanan sudah dibatalkan' }, 409);
+    return json({ error: 'Gagal menyiapkan pembayaran' }, 502);
   }
-  // Baris REFUNDED/PARTIAL_REFUND adalah catatan historis; buat baris baru untuk
-  // percobaan bayar berikutnya alih-alih menimpa catatan refund.
-  const reusablePayment = existingPayment && !['REFUNDED', 'PARTIAL_REFUND'].includes(existingPayment.status)
-    ? existingPayment
-    : undefined;
 
-  const paymentBody = {
-    order_id: orderId,
-    provider: 'midtrans',
-    method,
-    gross_amount: grossAmount,
-    status: 'PENDING',
-    updated_at: new Date().toISOString(),
-  };
+  const prepared = await prepareResponse.json().catch(() => null) as {
+    id?: unknown;
+    snap_token?: unknown;
+    redirect_url?: unknown;
+  } | null;
+  const paymentId = typeof prepared?.id === 'string' ? prepared.id : '';
+  if (!paymentId) return json({ error: 'Gagal menyiapkan pembayaran' }, 502);
 
-  // ID baris payment dipakai sebagai order_id Midtrans, sehingga webhook selalu
-  // kembali ke baris percobaan yang tepat walau ada beberapa baris per pesanan.
-  let paymentId: string;
-  if (reusablePayment) {
-    const updateResponse = await request(
-      `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(reusablePayment.id)}`,
-      {
-        method: 'PATCH',
-        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
-        body: JSON.stringify(paymentBody),
-      },
-    );
-    if (!updateResponse.ok) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
-    paymentId = reusablePayment.id;
-  } else {
-    const insertResponse = await request(`${supabaseUrl}/rest/v1/payments?select=id`, {
-      method: 'POST',
-      headers: { ...serviceHeaders, Prefer: 'return=representation' },
-      body: JSON.stringify(paymentBody),
+  // Retry: transaksi Snap untuk baris payment ini sudah pernah dibuat, dan
+  // Midtrans menolak order_id yang sama, jadi kembalikan tautan lama.
+  if (typeof prepared?.snap_token === 'string' && prepared.snap_token) {
+    return json({
+      configured: true,
+      token: prepared.snap_token,
+      redirect_url: typeof prepared?.redirect_url === 'string' ? prepared.redirect_url : null,
+      gross_amount: grossAmount,
+      reused: true,
     });
-    if (!insertResponse.ok) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
-    const insertedRows = await insertResponse.json().catch(() => []);
-    const inserted = Array.isArray(insertedRows) ? insertedRows[0] : undefined;
-    if (!inserted?.id) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
-    paymentId = String(inserted.id);
   }
 
   // 5. Buat transaksi Snap. custom_field1 menyimpan order_id aplikasi agar

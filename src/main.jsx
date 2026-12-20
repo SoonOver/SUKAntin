@@ -91,6 +91,7 @@ const orderErrorMessage = (error) => {
   if (text.includes('KERANJANG_KOSONG')) return 'Keranjangmu masih kosong.';
   if (text.includes('KERANJANG_TERLALU_BANYAK')) return 'Terlalu banyak item dalam satu pesanan.';
   if (text.includes('METODE_TIDAK_VALID')) return 'Metode pembayaran tidak didukung.';
+  if (text.includes('TERLALU_BANYAK_PERMINTAAN')) return 'Terlalu banyak pesanan dalam waktu singkat. Tunggu sebentar lalu coba lagi.';
   if (text.includes('TIDAK_TERAUTENTIKASI') || text.includes('SESI_TIDAK_TERSEDIA')) return 'Sesi belum siap. Periksa koneksi lalu coba lagi.';
   if (/failed to fetch|networkerror|load failed|offline/i.test(text)) return 'Tidak ada koneksi. Periksa jaringan lalu coba lagi.';
   return 'Pesanan gagal dibuat. Periksa koneksi lalu coba lagi.';
@@ -490,6 +491,9 @@ function App() {
   const [paymentSeconds, setPaymentSeconds] = useState(600);
   const [paymentOrders, setPaymentOrders] = useState([]);
   const [paymentTotal, setPaymentTotal] = useState(0);
+  // true hanya bila server menyatakan Midtrans belum dikonfigurasi (mode demo).
+  // Saat gateway aktif, status LUNAS HANYA boleh datang dari webhook/realtime.
+  const [paymentDemo, setPaymentDemo] = useState(false);
   const [midtransPayment, setMidtransPayment] = useState(null);
   const [statusLookup, setStatusLookup] = useState(() => initialStatus || { code: '', token: '' });
   const [statusResult, setStatusResult] = useState(null);
@@ -1038,12 +1042,20 @@ function App() {
   const proceedToPayment = async () => {
     if (!cartLines.length) return;
     const method = paymentMethod;
+    // Midtrans dipanggil per pesanan (satu order per kantin), jadi keranjang
+    // lintas kantin tidak bisa dibayar QRIS/VA sekaligus: pecah per kantin
+    // atau pakai tunai.
+    if (method !== 'TUNAI' && cartStallIds.length > 1) {
+      notify('QRIS/VA hanya untuk satu kantin. Pesan per kantin atau pilih tunai.');
+      return;
+    }
     const created = await placeOrders(method);
     if (!created) return;
     const flow = ++paymentFlowRef.current;
     setPaymentOrders(created.map((order) => order.id));
     setPaymentTotal(created.reduce((sum, order) => sum + order.total, 0));
     setMidtransPayment(null);
+    setPaymentDemo(false);
     paymentExpiredForRef.current = null;
     setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
     setPaymentSeconds(600);
@@ -1059,12 +1071,37 @@ function App() {
       if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
       if (gateway?.configured && gateway.redirect_url) {
         setMidtransPayment({ orderId: order.id, orderCode: order.orderCode, redirectUrl: gateway.redirect_url });
+      } else if (gateway?.configured === false) {
+        setPaymentDemo(true);
       }
     } catch { /* Halaman pembayaran manual tetap tersedia. */ }
   };
 
+  const retryMidtransPayment = async () => {
+    const orderId = paymentOrders[0];
+    if (!orderId || midtransPayment) return;
+    const flow = paymentFlowRef.current;
+    try {
+      const gateway = await startMidtransPayment({ orderId, method: paymentMethod, customerName: profileName.trim() || undefined });
+      if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
+      if (gateway?.configured && gateway.redirect_url) {
+        setPaymentDemo(false);
+        setMidtransPayment({ orderId, orderCode: orders.find((order) => order.id === orderId)?.orderCode, redirectUrl: gateway.redirect_url });
+      } else if (gateway?.configured === false) {
+        setPaymentDemo(true);
+      }
+    } catch {
+      notify('Gagal menghubungi penyedia pembayaran. Coba lagi.');
+    }
+  };
+
   const completeDigitalPayment = () => {
     if (!paymentOrders.length) return;
+    // Mode demo saja: saat gateway aktif, LUNAS hanya dari webhook Midtrans.
+    if (!paymentDemo) {
+      notify('Status pembayaran diperbarui otomatis oleh penyedia.');
+      return;
+    }
     paymentFlowRef.current += 1;
     const firstId = paymentOrders[0];
     const first = orders.find((order) => order.id === firstId);
@@ -1472,9 +1509,10 @@ function App() {
       {paymentExpiresAt && <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>}
       {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={openPaymentUrl}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
       {!midtransPayment && <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>}
-      {!midtransPayment && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
-      {!midtransPayment && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
+      {!midtransPayment && paymentDemo && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
+      {!midtransPayment && paymentDemo && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
       <p className="secure-note"><ShieldCheck size={14} /> Pembayaran simulasi. Tidak ada uang yang ditagihkan.</p></>}
+      {!midtransPayment && !paymentDemo && <div className="payment-waiting"><p className="demo-label"><Info size={14} /> Menunggu tautan pembayaran dari penyedia. Status akan diperbarui otomatis.</p><button className="button button-secondary button-full" type="button" onClick={retryMidtransPayment}>Muat ulang tautan pembayaran</button></div>}
       </div>
     );
   };

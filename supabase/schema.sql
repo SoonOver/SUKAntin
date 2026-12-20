@@ -655,6 +655,10 @@ begin
       if v_order.status in ('SELESAI', 'DIBATALKAN') then
         raise exception 'TRANSISI_TIDAK_VALID';
       end if;
+      -- Pesanan yang sudah lunas tidak boleh dibatalkan tanpa proses refund.
+      if v_order.payment_status = 'LUNAS' then
+        raise exception 'PESANAN_SUDAH_DIBAYAR';
+      end if;
       if v_reason is null then
         raise exception 'ALASAN_WAJIB';
       end if;
@@ -662,6 +666,9 @@ begin
     when 'tunai_lunas' then
       if v_order.status = 'DIBATALKAN' then
         raise exception 'TRANSISI_TIDAK_VALID';
+      end if;
+      if v_order.payment_method is distinct from 'TUNAI' then
+        raise exception 'BUKAN_PEMBAYARAN_TUNAI';
       end if;
       if v_order.payment_status = 'LUNAS' then
         return jsonb_build_object(
@@ -860,6 +867,86 @@ grant select on public.orders to authenticated;
 revoke all on public.payments from anon, authenticated;
 grant select on public.payments to authenticated;
 
+-- Satu baris payment PENDING aktif per pesanan: mencegah dua transaksi Midtrans
+-- dibuat bersamaan untuk pesanan yang sama. Baris lama yang dobel ditandai
+-- SUPERSEDED dulu agar index bisa dibuat.
+update public.payments p
+   set status = 'SUPERSEDED', updated_at = now()
+ where p.status = 'PENDING'
+   and exists (
+     select 1 from public.payments q
+      where q.order_id = p.order_id
+        and q.status = 'PENDING'
+        and (q.created_at, q.id) > (p.created_at, p.id)
+   );
+create unique index if not exists payments_pending_order_idx
+  on public.payments (order_id) where status = 'PENDING';
+
+-- prepare_payment: get-or-create atomik satu baris payment PENDING per pesanan.
+-- Hanya untuk service role (dipanggil Edge Function midtrans-create), bukan klien.
+-- Lock per pesanan membuat dua request bersamaan memakai baris payment yang sama.
+create or replace function public.prepare_payment(
+  p_order_id text,
+  p_method text,
+  p_gross_amount integer
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+  v_order public.orders%rowtype;
+  v_payment public.payments%rowtype;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('payment:' || p_order_id, 0));
+
+  select * into v_order from public.orders where id = p_order_id;
+  if not found then
+    raise exception 'PESANAN_TIDAK_ADA';
+  end if;
+  if v_order.payment_status = 'LUNAS' then
+    raise exception 'SUDAH_LUNAS';
+  end if;
+  if v_order.status = 'DIBATALKAN' then
+    raise exception 'PESANAN_DIBATALKAN';
+  end if;
+  if p_gross_amount is null or p_gross_amount < 1 then
+    raise exception 'NOMINAL_TIDAK_VALID';
+  end if;
+
+  select * into v_payment
+    from public.payments
+   where order_id = p_order_id and status = 'PENDING'
+   order by created_at desc, id desc
+   limit 1;
+
+  if found then
+    -- Token lama dipakai ulang: Midtrans menolak order_id yang sama untuk
+    -- transaksi baru, jadi retry harus mengembalikan transaksi yang sudah ada.
+    if v_payment.snap_token is null then
+      update public.payments
+         set method = p_method,
+             gross_amount = p_gross_amount,
+             updated_at = now()
+       where id = v_payment.id
+      returning * into v_payment;
+    end if;
+  else
+    insert into public.payments (order_id, provider, method, gross_amount, status)
+    values (p_order_id, 'midtrans', p_method, p_gross_amount, 'PENDING')
+    returning * into v_payment;
+  end if;
+
+  return jsonb_build_object(
+    'id', v_payment.id,
+    'status', v_payment.status,
+    'gross_amount', v_payment.gross_amount,
+    'snap_token', v_payment.snap_token,
+    'redirect_url', v_payment.redirect_url
+  );
+end;
+$fn$;
+
 -- order_events: klien hanya membaca; RPC/service role yang menulis.
 revoke all on public.order_events from anon, authenticated;
 grant select on public.order_events to authenticated;
@@ -887,6 +974,9 @@ grant execute on function public.get_order_status(text, uuid) to anon, authentic
 revoke all on function public.seller_update_order(text, text, text) from public;
 revoke all on function public.seller_update_order(text, text, text) from anon;
 grant execute on function public.seller_update_order(text, text, text) to authenticated;
+
+revoke all on function public.prepare_payment(text, text, integer) from public, anon, authenticated;
+grant execute on function public.prepare_payment(text, text, integer) to service_role;
 
 -- Realtime juga untuk riwayat pesanan (dipakai dashboard penjual).
 do $$

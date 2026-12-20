@@ -77,7 +77,13 @@ Payment status: `BELUM_LUNAS`, `LUNAS`, `DIKEMBALIKAN`. Metode: `QRIS`, `TRANSFE
 ### `seller_update_order(p_order_id text, p_action text, p_reason text default null) returns jsonb`
 - Pemanggil harus `profiles.role = 'penjual'` dan `profiles.stall_id = orders.stall_id`.
 - Aksi transisi: `terima` MENUNGGU_PERSETUJUAN→DITERIMA, `proses` DITERIMA→DIPROSES, `siap` DIPROSES→SIAP, `selesai` SIAP→SELESAI, `tolak`/`batal` → DIBATALKAN (wajib alasan), `tunai_lunas` set `payment_status='LUNAS'`.
+- `tolak`/`batal` ditolak bila `payment_status = 'LUNAS'` (`PESANAN_SUDAH_DIBAYAR`); `tunai_lunas` hanya untuk `payment_method = 'TUNAI'` (`BUKAN_PEMBAYARAN_TUNAI`).
 - Setiap aksi menambah `order_events` dan entri `history`.
+
+### `prepare_payment(p_order_id text, p_method text, p_gross_amount integer) returns jsonb`
+- Hanya service role; dipanggil `midtrans-create`, bukan klien.
+- Advisory lock per pesanan + index unik parsial `payments(order_id) where status='PENDING'`: satu baris payment PENDING aktif per pesanan, sehingga dua request bersamaan tidak membuat dua transaksi Midtrans.
+- Mengembalikan baris payment yang ada (dengan `snap_token` bila sudah pernah dibuat) atau membuat baris baru. Retry memakai ulang transaksi yang sudah ada; menolak `SUDAH_LUNAS`/`PESANAN_DIBATALKAN`.
 
 ## RLS
 
@@ -99,6 +105,7 @@ Hapus policy terbuka: `orders_all`, `ratings_insert`, `payments_read`.
 
 - `backend.js`: `ensureSession()` (getSession → signInAnonymously bila kosong), `createOrders(cart)`, `getOrderStatus(code, token)`, `startMidtransPayment` tanpa `grossAmount`, `fetchOrders` (RLS otomatis hanya milik sendiri), `subscribeOrders`. Simpan struk `{code, token}` per order di localStorage.
 - `main.jsx`: panggil `ensureSession()` sebelum operasi backend; `saveOrder` diganti `createOrders`; tampilkan kode pesanan di kartu/riwayat dan halaman cek status via `?order=KODE&token=...`. `deleteAllOrders` dihapus/tidak dipakai.
+- QRIS/VA diblokir untuk keranjang lintas kantin (Midtrans dipanggil per pesanan); tombol "sudah bayar" lokal hanya tampil pada mode demo (`configured:false`), status LUNAS digital hanya dari webhook/realtime.
 
 ## Klien penjual (`penjual/`)
 

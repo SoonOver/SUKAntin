@@ -128,6 +128,8 @@ const friendlyError = (error) => {
     BUKAN_PENJUAL: 'Akun ini tidak terdaftar sebagai penjual kantin.',
     PESANAN_TIDAK_ADA: 'Pesanan tidak ditemukan. Mungkin sudah dihapus.',
     AKSI_TIDAK_VALID: 'Aksi pesanan tidak dikenal.',
+    PESANAN_SUDAH_DIBAYAR: 'Pesanan sudah dibayar lunas. Proses refund dulu sebelum membatalkan.',
+    BUKAN_PEMBAYARAN_TUNAI: 'Konfirmasi tunai hanya untuk pesanan dengan metode tunai.',
     TIDAK_TERAUTENTIKASI: 'Sesi berakhir. Silakan masuk lagi.',
   };
   if (rpc[message]) return rpc[message];

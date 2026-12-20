@@ -835,3 +835,8 @@ button, a { touch-action: manipulation; }
   .seller-report-grid { padding-left: 15px; padding-right: 15px; }
   .seller-report-card { margin-left: 15px; margin-right: 15px; }
 }
+
+.seller-menu-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.seller-menu-row { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid #eadfd6; border-radius: 14px; padding: 10px 12px; }
+.seller-menu-row .seller-line-copy { flex: 1; min-width: 0; }
+.seller-menu-toggle { padding: 7px 10px; font-size: 12px; white-space: nowrap; }

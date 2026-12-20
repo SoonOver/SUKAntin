@@ -38,6 +38,7 @@ type OrderRow = {
   total: number;
   status: string;
   payment_status: string | null;
+  payment_method: string | null;
   buyer_id: string | null;
   stall_id: string | null;
   lines: OrderLine[] | null;
@@ -89,7 +90,7 @@ const handle = async (req: Request): Promise<Response> => {
 
   // 2. Muat pesanan dengan service role dan pastikan pemanggil pemiliknya.
   const orderResponse = await request(
-    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=id,total,status,payment_status,buyer_id,stall_id,lines`,
+    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=id,total,status,payment_status,payment_method,buyer_id,stall_id,lines`,
     { headers: { ...serviceHeaders, Accept: 'application/json' } },
   );
   if (!orderResponse.ok) return json({ error: 'Gagal memuat pesanan' }, 502);
@@ -100,6 +101,9 @@ const handle = async (req: Request): Promise<Response> => {
   if (order.buyer_id !== userId) return json({ error: 'Pesanan ini bukan milikmu' }, 403);
   if (order.status === 'DIBATALKAN') return json({ error: 'Pesanan sudah dibatalkan' }, 409);
   if (order.payment_status === 'LUNAS') return json({ error: 'Pesanan sudah lunas' }, 409);
+  if (order.payment_method === 'TUNAI') {
+    return json({ error: 'Pesanan tunai tidak memakai pembayaran digital' }, 409);
+  }
 
   // 3. gross_amount dihitung ulang dari baris pesanan di database, bukan dari
   //    klien. Baris lama tanpa harga memakai total yang tersimpan.
@@ -161,6 +165,8 @@ const handle = async (req: Request): Promise<Response> => {
     const prepareMessage = typeof prepareError?.message === 'string' ? prepareError.message : '';
     if (prepareMessage.includes('SUDAH_LUNAS')) return json({ error: 'Pembayaran sudah lunas' }, 409);
     if (prepareMessage.includes('PESANAN_DIBATALKAN')) return json({ error: 'Pesanan sudah dibatalkan' }, 409);
+    if (prepareMessage.includes('BUKAN_PEMBAYARAN_DIGITAL')) return json({ error: 'Pesanan tunai tidak memakai pembayaran digital' }, 409);
+    if (prepareMessage.includes('NOMINAL_TIDAK_COCOK')) return json({ error: 'Total pesanan berubah, muat ulang pesanan' }, 409);
     return json({ error: 'Gagal menyiapkan pembayaran' }, 502);
   }
 
@@ -216,10 +222,18 @@ const handle = async (req: Request): Promise<Response> => {
 
   const snapData = await snapResponse.json().catch(() => ({}));
   if (!snapResponse.ok || !snapData.token) {
-    return json(
-      { error: snapData.error_messages ?? snapData.status_message ?? 'Gagal membuat transaksi Midtrans' },
-      502,
-    );
+    // Tandai baris FAILED supaya percobaan berikutnya memakai payments.id baru;
+    // Midtrans menolak order_id yang transaksinya sudah pernah dibuat.
+    await request(
+      `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(paymentId)}&status=eq.PENDING`,
+      {
+        method: 'PATCH',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify({ status: 'FAILED', updated_at: new Date().toISOString() }),
+      },
+    ).catch(() => undefined);
+    // Jangan teruskan pesan mentah dari Midtrans ke klien.
+    return json({ error: 'Gagal membuat transaksi pembayaran' }, 502);
   }
 
   // 6. Simpan token pada baris payment yang sama. Kalau langkah ini gagal, token

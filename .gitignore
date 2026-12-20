@@ -3,6 +3,13 @@ dist/
 SUKA.zip
 apk/
 site/
+# Rahasia lokal, keystore signing, dan env var
+.env
+.env.*
+*.jks
+*.keystore
+*.b64
+keystore.properties
 
 # Tauri
 src-tauri/target/

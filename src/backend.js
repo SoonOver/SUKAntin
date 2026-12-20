@@ -5,10 +5,17 @@ import { createClient } from '@supabase/supabase-js';
 export const SUPABASE_URL = 'https://uvonotaevfefgvaefbnb.supabase.co';
 export const SUPABASE_KEY = 'sb_publishable_w0FB65FYZoWtbesSSE-e8g_x27k3bzV';
 
-export const backend = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Mode demo (GitHub Pages): tidak boleh ada koneksi ke database sama sekali.
+// Build demo mengeset VITE_DEMO_MODE=1; semua fungsi di bawah memakai data lokal.
+export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === '1';
+
+export const backend = DEMO_MODE ? null : createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // Struk pesanan: {code, token} disimpan per order id supaya status tetap bisa dicek tanpa akun.
 const RECEIPTS_KEY = 'sukantin.v2.receipts';
+// Naik setiap sesi direset; fetch yang sedang berjalan tidak boleh menulis
+// struk lama lagi setelah reset.
+let sessionEpoch = 0;
 
 const readReceipts = () => {
   if (typeof window === 'undefined') return {};
@@ -59,6 +66,7 @@ export const saveReceipt = (orderId, receipt) => saveReceipts([[orderId, receipt
 export const getReceipt = (orderId) => (orderId ? readReceipts()[orderId] || null : null);
 
 export const clearReceipts = () => {
+  sessionEpoch += 1;
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(RECEIPTS_KEY);
@@ -70,6 +78,7 @@ export const clearReceipts = () => {
 // Sesi anonim Supabase dibuat sekali di belakang layar; pembeli tidak perlu akun.
 let sessionPromise = null;
 export const ensureSession = async () => {
+  if (DEMO_MODE) return null;
   const { data, error } = await backend.auth.getSession();
   if (error) throw error;
   if (data?.session) return data.session;
@@ -92,6 +101,8 @@ export const ensureSession = async () => {
 
 // Reset demo: keluar dari sesi anonim supaya perangkat mulai dengan identitas baru.
 export const resetSession = async () => {
+  sessionEpoch += 1;
+  if (DEMO_MODE) return;
   try {
     // Scope lokal tidak butuh jaringan; sesi anonim di server tidak menyimpan data yang berguna.
     await backend.auth.signOut({ scope: 'local' });
@@ -101,6 +112,7 @@ export const resetSession = async () => {
 };
 
 export const loadCatalog = async () => {
+  if (DEMO_MODE) throw new Error('MODE_DEMO');
   const [stallResult, itemResult] = await Promise.all([
     backend.from('stalls').select('*').order('id'),
     backend.from('menu_items').select('*').order('id'),
@@ -166,15 +178,19 @@ const fromOrderRow = (row) => {
 
 // RLS otomatis membatasi hasil ke pesanan milik sesi ini.
 export const fetchOrders = async () => {
+  if (DEMO_MODE) return [];
   await ensureSession();
+  const epoch = sessionEpoch;
   const { data, error } = await backend.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
   if (error) throw error;
-  saveReceipts((data || []).map((row) => [row.id, { code: row.order_code, token: row.access_token }]));
+  // Reset bisa terjadi saat request berjalan: jangan tulis ulang struk lama.
+  if (epoch === sessionEpoch) saveReceipts((data || []).map((row) => [row.id, { code: row.order_code, token: row.access_token }]));
   return (data || []).map(fromOrderRow);
 };
 
 // Pesanan dibuat hanya lewat RPC create_orders; klien tidak pernah mengirim harga.
 export const createOrders = async ({ lines, tableNumber = null, paymentMethod = 'QRIS', idempotencyKey = null, note = null } = {}) => {
+  if (DEMO_MODE) throw new Error('MODE_DEMO');
   await ensureSession();
   const items = (Array.isArray(lines) ? lines : []).flatMap((line) => {
     const menuId = line?.menu_id || line?.itemId || line?.item?.id || line?.id;
@@ -202,6 +218,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 // Status publik: cukup kode pesanan + token dari struk, tanpa login.
 export const getOrderStatus = async (code, token) => {
+  if (DEMO_MODE) return null;
   const cleanCode = String(code || '').trim().toUpperCase();
   const cleanToken = String(token || '').trim().toLowerCase();
   // Token adalah kolom uuid; validasi dulu supaya input URL tidak menjadi error cast di server.
@@ -212,6 +229,7 @@ export const getOrderStatus = async (code, token) => {
 };
 
 export const saveRating = async (entry = {}) => {
+  if (DEMO_MODE) return undefined;
   const stars = Number(entry.stars);
   if (!entry.orderId || !entry.stallId || !Number.isInteger(stars) || stars < 1 || stars > 5) {
     throw new Error('RATING_TIDAK_VALID');
@@ -228,6 +246,8 @@ export const saveRating = async (entry = {}) => {
 
 export const startMidtransPayment = async ({ orderId, method, customerName } = {}) => {
   if (!orderId) throw new Error('ORDER_TIDAK_VALID');
+  // Di demo tidak ada gateway: aplikasi memakai simulasi pembayaran lokal.
+  if (DEMO_MODE) return { configured: false, mode: 'demo' };
   await ensureSession();
   const { data, error } = await backend.functions.invoke('midtrans-create', {
     body: { order_id: orderId, method, customer_name: customerName },
@@ -237,7 +257,7 @@ export const startMidtransPayment = async ({ orderId, method, customerName } = {
 };
 
 export const fetchPayment = async (orderId) => {
-  if (!orderId) return null;
+  if (!orderId || DEMO_MODE) return null;
   await ensureSession();
   const { data, error } = await backend
     .from('payments')
@@ -252,6 +272,7 @@ export const fetchPayment = async (orderId) => {
 
 let channelSeq = 0;
 export const subscribeOrders = (onChange, onStatus) => {
+  if (DEMO_MODE) return () => {};
   // Topik unik per langganan supaya dua subscribe tidak bertabrakan.
   const topic = `orders-sync-${Date.now()}-${++channelSeq}`;
   const channel = backend

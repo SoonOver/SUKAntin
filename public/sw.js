@@ -1,8 +1,7 @@
-const CACHE_NAME = 'sukantin-shell-v4';
+const CACHE_NAME = 'sukantin-shell-v5';
 // URL relatif di-resolve terhadap lokasi sw.js, jadi works di subpath
 // (mis. GitHub Pages /SUKAntin/) maupun di root.
 const PRECACHE = [
-  './',
   './manifest.webmanifest',
   './fonts/plus-jakarta-sans-var.woff2',
   './icons/sukantin-icon.svg',
@@ -42,7 +41,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys()
     .then((keys) => Promise.all(keys
-      .filter((key) => key.startsWith('sukantin-') && key !== CACHE_NAME)
+      .filter((key) => key.startsWith('sukantin-') && key !== CACHE_NAME && !key.startsWith('sukantin-penjual-'))
       .map((key) => caches.delete(key))))
     .then(() => self.clients.claim()));
 });
@@ -54,11 +53,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then((response) => {
-      const copy = response.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put('./', copy));
-      return response;
-    }).catch(() => caches.match('./')));
+    // Network-first, tetapi respons navigasi TIDAK ditulis ulang ke shell:
+    // halaman error atau aplikasi lain di origin yang sama (penjual) tidak
+    // boleh menggantikan shell offline yang sudah di-precache saat install.
+    event.respondWith(fetch(request).catch(() => caches.match('./')));
     return;
   }
 
@@ -67,7 +65,7 @@ self.addEventListener('fetch', (event) => {
     return fetch(request).then((response) => {
       if (response && response.ok && response.type === 'basic') {
         const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
       }
       return response;
     });

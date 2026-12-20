@@ -122,6 +122,17 @@ const handle = async (req: Request): Promise<Response> => {
   // order_id aplikasi (dipakai orders dan order_events) selalu dari baris payment.
   const orderId = String(payment.order_id || midtransOrderId);
 
+  // Status pesanan dibaca sekali: dipakai untuk guard pembatalan dan event.
+  const orderResponse = await request(
+    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=id,status,payment_status&limit=1`,
+    { headers: { ...headers, Accept: 'application/json' } },
+  );
+  if (!orderResponse.ok) return json({ error: 'Gagal memuat pesanan' }, 502);
+  const orderRows = await orderResponse.json().catch(() => []);
+  const order: { id: string; status: string; payment_status: string | null } | undefined =
+    Array.isArray(orderRows) ? orderRows[0] : undefined;
+  const orderCancelled = order?.status === 'DIBATALKAN';
+
   // 2. Nominal webhook harus sama dengan nominal yang disimpan saat membuat transaksi.
   const grossAmount = Number.parseFloat(grossAmountRaw);
   if (!Number.isFinite(grossAmount) || Math.abs(grossAmount - Number(payment.gross_amount)) > 0.005) {
@@ -170,14 +181,19 @@ const handle = async (req: Request): Promise<Response> => {
       payment_status: currentStatus,
     });
   }
+  // Baris yang sudah SUPERSEDED/PAID tidak boleh "hidup lagi" sebagai PENDING.
+  if (paymentStatus === 'PENDING' && currentStatus !== 'PENDING') {
+    return json({ ok: true, ignored: true, order_id: orderId, payment_status: currentStatus });
+  }
 
-  // 4. Perbarui payments (idempoten; nilai yang sama tidak mengubah apa pun).
+  // 4. Perbarui payments dengan compare-and-set pada status yang tadi dibaca,
+  //    supaya dua notifikasi bersamaan tidak saling menimpa.
   const paymentType = typeof body.payment_type === 'string' ? body.payment_type : null;
   const paymentUpdate = await request(
-    `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(payment.id)}`,
+    `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(payment.id)}&status=eq.${encodeURIComponent(currentStatus)}`,
     {
       method: 'PATCH',
-      headers: { ...headers, Prefer: 'return=minimal' },
+      headers: { ...headers, Prefer: 'return=representation' },
       body: JSON.stringify({
         status: paymentStatus,
         ...(paymentType ? { payment_type: paymentType } : {}),
@@ -186,6 +202,11 @@ const handle = async (req: Request): Promise<Response> => {
     },
   );
   if (!paymentUpdate.ok) return json({ error: 'Gagal memperbarui pembayaran' }, 502);
+  const updatedRows = await paymentUpdate.json().catch(() => []);
+  if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+    // Notifikasi lain sudah memperbarui baris ini lebih dulu.
+    return json({ ok: true, ignored: true, order_id: orderId, payment_status: currentStatus });
+  }
 
   // 5. Perbarui orders.payment_status secara eksplisit. Jangan menurunkan
   //    pesanan yang sudah LUNAS/DIKEMBALIKAN karena notifikasi gagal terlambat.
@@ -210,16 +231,11 @@ const handle = async (req: Request): Promise<Response> => {
   // 6. Catat order_events sekali per status pembayaran. Pengecekan dilakukan
   //    ulang tiap retry; unique index (order_id, status) WHERE action='pembayaran'
   //    menutup race dua notifikasi identik yang datang bersamaan.
-  const orderCheck = await request(
-    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=id&limit=1`,
-    { headers: { ...headers, Accept: 'application/json' } },
-  );
-  if (!orderCheck.ok) return json({ error: 'Gagal memeriksa pesanan' }, 502);
-  const orderRows = await orderCheck.json().catch(() => []);
-  const orderExists = Array.isArray(orderRows) && orderRows.length > 0;
+  //    Pembayaran yang settle setelah pesanan dibatalkan ditandai PERLU_REFUND.
+  const eventStatus = isPaid && orderCancelled ? 'PERLU_REFUND' : paymentStatus;
 
-  if (orderExists) {
-    const eventQuery = `${supabaseUrl}/rest/v1/order_events?order_id=eq.${encodeURIComponent(orderId)}&action=eq.pembayaran&status=eq.${encodeURIComponent(paymentStatus)}&select=id&limit=1`;
+  if (order) {
+    const eventQuery = `${supabaseUrl}/rest/v1/order_events?order_id=eq.${encodeURIComponent(orderId)}&action=eq.pembayaran&status=eq.${encodeURIComponent(eventStatus)}&select=id&limit=1`;
     const eventCheck = await request(eventQuery, { headers: { ...headers, Accept: 'application/json' } });
     if (!eventCheck.ok) return json({ error: 'Gagal memeriksa riwayat pembayaran' }, 502);
     const eventRows = await eventCheck.json().catch(() => []);
@@ -232,10 +248,10 @@ const handle = async (req: Request): Promise<Response> => {
           order_id: orderId,
           actor_role: 'system',
           action: 'pembayaran',
-          status: paymentStatus,
+          status: eventStatus,
           note: `Midtrans ${transactionStatus}${fraudStatus ? ` (fraud: ${fraudStatus})` : ''}${
-            usedLegacyOrderId ? ` [fallback order_id lama: ${midtransOrderId}]` : ''
-          }`,
+            isPaid && orderCancelled ? ' - pesanan sudah dibatalkan, perlu refund manual' : ''
+          }${usedLegacyOrderId ? ` [fallback order_id lama: ${midtransOrderId}]` : ''}`,
         }),
       });
       // 409 = unique index menolak duplikat: event sudah tercatat, bukan error.

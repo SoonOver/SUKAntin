@@ -1,8 +1,9 @@
-const CACHE_NAME = 'sukantin-shell-v4';
+// Service worker aplikasi penjual. Scope-nya /penjual/ (atau root saat dev),
+// terpisah dari cache aplikasi pembeli di origin yang sama.
+const CACHE_NAME = 'sukantin-penjual-v1';
 // URL relatif di-resolve terhadap lokasi sw.js, jadi works di subpath
-// (mis. GitHub Pages /SUKAntin/) maupun di root.
+// (mis. GitHub Pages /SUKAntin/penjual/) maupun di root.
 const PRECACHE = [
-  './',
   './manifest.webmanifest',
   './fonts/plus-jakarta-sans-var.woff2',
   './icons/sukantin-icon.svg',
@@ -31,7 +32,7 @@ self.addEventListener('install', (event) => {
           const response = await fetch(asset);
           if (response.ok) await cache.put(asset, response);
         } catch {
-          // Keep installation available even if an optional asset cannot be cached.
+          // Tetap lanjut walau ada aset opsional yang gagal di-cache.
         }
       }));
     }
@@ -42,7 +43,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys()
     .then((keys) => Promise.all(keys
-      .filter((key) => key.startsWith('sukantin-') && key !== CACHE_NAME)
+      .filter((key) => key.startsWith('sukantin-penjual-') && key !== CACHE_NAME)
       .map((key) => caches.delete(key))))
     .then(() => self.clients.claim()));
 });
@@ -54,11 +55,8 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then((response) => {
-      const copy = response.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put('./', copy));
-      return response;
-    }).catch(() => caches.match('./')));
+    // Network-first; shell offline tidak pernah ditimpa respons navigasi.
+    event.respondWith(fetch(request).catch(() => caches.match('./')));
     return;
   }
 
@@ -67,7 +65,7 @@ self.addEventListener('fetch', (event) => {
     return fetch(request).then((response) => {
       if (response && response.ok && response.type === 'basic') {
         const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
       }
       return response;
     });

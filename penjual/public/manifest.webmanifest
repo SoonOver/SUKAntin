@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "SUKAntin Penjual — Pesan Kantin, Anti Ribet",
+  "name": "SUKAntin Penjual — Kelola Pesanan Kantin",
   "short_name": "SUKAntin Penjual",
-  "description": "Aplikasi pemesanan makanan kantin kampus.",
+  "description": "Dashboard penjual SUKAntin: kelola pesanan dan menu kantin kampus.",
   "lang": "id-ID",
   "start_url": "./",
   "scope": "./",

@@ -5,7 +5,10 @@ import { createClient } from '@supabase/supabase-js';
 export const SUPABASE_URL = 'https://uvonotaevfefgvaefbnb.supabase.co';
 export const SUPABASE_KEY = 'sb_publishable_w0FB65FYZoWtbesSSE-e8g_x27k3bzV';
 
-export const backend = createClient(SUPABASE_URL, SUPABASE_KEY, {
+// Mode demo (GitHub Pages): tidak boleh ada koneksi ke database sama sekali.
+export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === '1';
+
+export const backend = DEMO_MODE ? null : createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
@@ -20,9 +23,10 @@ const requireData = (result) => {
   return result.data;
 };
 
-export const getSellerSession = async () => requireData(await backend.auth.getSession())?.session || null;
+export const getSellerSession = async () => (DEMO_MODE ? null : requireData(await backend.auth.getSession())?.session || null);
 
 export const signInSeller = async (email, password) => {
+  if (DEMO_MODE) throw new Error('Mode demo: login penjual hanya tersedia di aplikasi aslinya.');
   const data = requireData(await backend.auth.signInWithPassword({
     email: String(email || '').trim(),
     password: String(password || ''),
@@ -31,6 +35,7 @@ export const signInSeller = async (email, password) => {
 };
 
 export const signOutSeller = async () => {
+  if (DEMO_MODE) return;
   try {
     const { error } = await backend.auth.signOut();
     if (!error) return;
@@ -43,6 +48,7 @@ export const signOutSeller = async () => {
 
 // Pantau perubahan sesi (token refresh, logout dari tab/aplikasi lain).
 export const onSellerAuthChange = (callback) => {
+  if (DEMO_MODE) return () => {};
   const { data } = backend.auth.onAuthStateChange((event, session) => callback(event, session));
   return () => data.subscription.unsubscribe();
 };
@@ -79,6 +85,27 @@ export const fetchStall = async (stallId) => {
 };
 
 // Nama/harga menu dipakai sebagai cadangan bila baris pesanan hanya menyimpan menu_id.
+export const fetchStallMenu = async (stallId) => {
+  if (!stallId) return [];
+  const rows = requireData(await backend
+    .from('menu_items')
+    .select('id, name, price, emoji, type, available')
+    .eq('stall', stallId)
+    .order('id'));
+  return rows || [];
+};
+
+// RLS membatasi update ke menu kantin milik penjual yang sedang masuk.
+export const setMenuAvailability = async (menuId, available) => {
+  const id = String(menuId || '').trim();
+  if (!id) throw new Error('Menu tidak valid.');
+  requireData(await backend
+    .from('menu_items')
+    .update({ available: Boolean(available) })
+    .eq('id', id)
+    .select('id'));
+};
+
 export const fetchMenuIndex = async (stallId = null) => {
   let query = backend.from('menu_items').select('id, stall, name, price, emoji');
   if (stallId) query = query.eq('stall', stallId);
@@ -127,18 +154,21 @@ export const mapOrderRow = (row) => ({
 // pesanan adalah kunci publik untuk cek status dan tidak perlu ada di klien ini.
 const ORDER_COLUMNS = [
   'id', 'order_code', 'stall_id', 'status', 'payment_method', 'payment_status',
-  'total', 'lines', 'table_number', 'note', 'created_at', 'history', 'cancellation_reason',
+  'total', 'lines', 'table_number', 'note', 'created_at', 'cancellation_reason',
 ].join(', ');
+
+const ACTIVE_STATUSES = ['MENUNGGU_PERSETUJUAN', 'DITERIMA', 'DIPROSES', 'SIAP'];
 
 export const fetchStallOrders = async (stallId, { limit = 100 } = {}) => {
   if (!stallId) throw new Error('Akun penjual belum terhubung ke kantin.');
-  const rows = requireData(await backend
-    .from('orders')
-    .select(ORDER_COLUMNS)
-    .eq('stall_id', stallId)
-    .order('created_at', { ascending: false })
-    .limit(limit));
-  return (rows || []).map(mapOrderRow);
+  const base = () => backend.from('orders').select(ORDER_COLUMNS).eq('stall_id', stallId);
+  // Pesanan yang masih berjalan tidak boleh terpotong batas; riwayat cukup
+  // sejumlah terbaru agar daftar tetap ringan.
+  const [activeRows, historyRows] = await Promise.all([
+    requireData(await base().in('status', ACTIVE_STATUSES).order('created_at', { ascending: false })),
+    requireData(await base().in('status', ['SELESAI', 'DIBATALKAN']).order('created_at', { ascending: false }).limit(limit)),
+  ]);
+  return [...(activeRows || []), ...(historyRows || [])].map(mapOrderRow);
 };
 
 // Rentang hari lokal perangkat (bukan UTC), dikonversi ke ISO untuk timestamptz.
@@ -207,14 +237,4 @@ export const sellerUpdateOrder = async (orderId, action, reason = null) => {
   return data;
 };
 
-export const fetchPayment = async (orderId) => {
-  if (!orderId) return null;
-  const row = requireData(await backend
-    .from('payments')
-    .select('id, order_id, provider, method, gross_amount, status, payment_type, created_at, updated_at')
-    .eq('order_id', orderId)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle());
-  return row || null;
-};
+

@@ -97,6 +97,15 @@ export const money = (amount, spaced = false) => {
   return `Rp${spaced ? ' ' : ''}${formatted}`;
 };
 
+// Path aset di data ini berupa '/images/...'. Saat aplikasi dilayani dari
+// subpath (GitHub Pages /SUKAntin/), prefix BASE_URL perlu ditambahkan.
+export const assetUrl = (path) => {
+  if (!path || typeof path !== 'string') return path;
+  if (/^(https?:|data:|blob:)/i.test(path)) return path;
+  const base = import.meta.env.BASE_URL || '/';
+  return `${base.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`;
+};
+
 const stallById = new Map(stalls.map((stall) => [stall.id, stall]));
 const itemById = new Map(menuItems.map((item) => [item.id, item]));
 

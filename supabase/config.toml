@@ -1,0 +1,10 @@
+# Konfigurasi Supabase CLI untuk proyek SUKAntin.
+# Webhook Midtrans memverifikasi signature sendiri dan tidak menerima header
+# Authorization dari Midtrans, jadi verifikasi JWT gateway harus dimatikan.
+# midtrans-create tetap memakai verifikasi JWT default (klien mengirim sesi
+# Supabase) dan memeriksa JWT itu lagi di dalam kode.
+
+project_id = "sukantin"
+
+[functions.midtrans-webhook]
+verify_jwt = false

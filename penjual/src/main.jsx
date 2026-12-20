@@ -7,8 +7,9 @@ import {
   TriangleAlert, Utensils, Wallet, Wifi, X, XCircle,
 } from 'lucide-react';
 import {
-  fetchMenuIndex, fetchStall, fetchStallOrders, fetchTodayOrders, getSellerSession, loadSellerProfile,
-  onSellerAuthChange, sellerUpdateOrder, signInSeller, signOutSeller, subscribeStallOrders,
+  DEMO_MODE, fetchMenuIndex, fetchStall, fetchStallMenu, fetchStallOrders, fetchTodayOrders,
+  getSellerSession, loadSellerProfile, onSellerAuthChange, sellerUpdateOrder, setMenuAvailability,
+  signInSeller, signOutSeller, subscribeStallOrders,
 } from './backend.js';
 import './style.css';
 
@@ -81,17 +82,21 @@ const TABS = [
   { id: 'masuk', label: 'Masuk', icon: BellRing },
   { id: 'aktif', label: 'Aktif', icon: CookingPot },
   { id: 'riwayat', label: 'Riwayat', icon: History },
+  { id: 'menu', label: 'Menu', icon: Utensils },
   { id: 'laporan', label: 'Laporan', icon: BarChart3 },
 ];
 
 const orderActions = (order) => {
+  let actions = [];
   switch (order.status) {
-    case 'MENUNGGU_PERSETUJUAN': return ['tolak', 'terima'];
-    case 'DITERIMA': return ['batal', 'proses'];
-    case 'DIPROSES': return ['batal', 'siap'];
-    case 'SIAP': return ['batal', 'selesai'];
-    default: return [];
+    case 'MENUNGGU_PERSETUJUAN': actions = ['tolak', 'terima']; break;
+    case 'DITERIMA': actions = ['batal', 'proses']; break;
+    case 'DIPROSES': actions = ['batal', 'siap']; break;
+    case 'SIAP': actions = ['batal', 'selesai']; break;
+    default: actions = [];
   }
+  // RPC menolak pembatalan/penolakan pesanan yang sudah lunas: refund dulu.
+  return order.paymentStatus === 'LUNAS' ? actions.filter((action) => action !== 'batal' && action !== 'tolak') : actions;
 };
 
 const canMarkCash = (order) => order.paymentMethod === 'TUNAI'
@@ -304,10 +309,11 @@ function LoginScreen({ onLogin, notice }) {
               </div>
             </div>
 
-            <button className="button button-primary button-full seller-submit" type="submit" disabled={busy}>
+            <button className="button button-primary button-full seller-submit" type="submit" disabled={busy || DEMO_MODE}>
               {busy ? <LoaderCircle className="spin" size={17} /> : <LogIn size={17} />}
               {busy ? 'Memeriksa akun…' : 'Masuk sebagai penjual'}
             </button>
+            {DEMO_MODE && <p className="seller-login-foot"><ShieldCheck size={13} /> Mode demo: login penjual hanya tersedia di aplikasi aslinya.</p>}
           </form>
 
           <p className="seller-login-foot"><ShieldCheck size={13} /> Hanya akun dengan peran penjual yang bisa masuk di sini.</p>
@@ -359,7 +365,7 @@ const OrderCard = memo(function OrderCard({ order, menuIndex, isNew, busy, onReq
     };
   });
   const itemsTotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0);
-  const total = order.total || itemsTotal;
+  const total = order.total ?? itemsTotal;
   const itemCount = lines.reduce((sum, line) => sum + line.qty, 0);
   const actions = orderActions(order);
 
@@ -587,6 +593,8 @@ function Dashboard({ profile, onLogout, loggingOut }) {
   const [busyIds, setBusyIds] = useState(() => new Set());
   const [sheet, setSheet] = useState(null);
   const [toast, setToast] = useState(null);
+  const [menuList, setMenuList] = useState([]);
+  const [menuBusyIds, setMenuBusyIds] = useState(() => new Set());
 
   const toastTimer = useRef(null);
   const refreshTimer = useRef(null);
@@ -645,6 +653,9 @@ function Dashboard({ profile, onLogout, loggingOut }) {
     fetchMenuIndex(stallId)
       .then((index) => { if (alive) setMenuIndex(index); })
       .catch(() => { /* Nama menu tetap tampil dari baris pesanan bila katalog gagal dimuat. */ });
+    fetchStallMenu(stallId)
+      .then((rows) => { if (alive) setMenuList(rows); })
+      .catch(() => { /* Tab menu menampilkan daftar kosong bila gagal. */ });
     fetchStall(stallId)
       .then((row) => { if (alive) setStall(row); })
       .catch(() => { /* Header memakai ID kantin sebagai cadangan. */ });
@@ -681,8 +692,13 @@ function Dashboard({ profile, onLogout, loggingOut }) {
 
   useEffect(() => {
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
+    const onOnline = () => scheduleRefresh();
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+    };
   }, [scheduleRefresh]);
 
   useEffect(() => {
@@ -774,8 +790,22 @@ function Dashboard({ profile, onLogout, loggingOut }) {
     runAction(sheet.order, sheet.action, sheet.action === 'tunai_lunas' ? null : reason);
   };
 
+  const toggleMenuAvailability = async (item) => {
+    if (menuBusyIds.has(item.id)) return;
+    setMenuBusyIds((previous) => new Set(previous).add(item.id));
+    try {
+      await setMenuAvailability(item.id, !item.available);
+      setMenuList((previous) => previous.map((row) => (row.id === item.id ? { ...row, available: !row.available } : row)));
+      showToast(`${item.name} ${item.available ? 'ditandai habis' : 'tersedia lagi'}.`);
+    } catch (error) {
+      showToast(friendlyError(error), 'error');
+    } finally {
+      setMenuBusyIds((previous) => { const next = new Set(previous); next.delete(item.id); return next; });
+    }
+  };
+
   const counts = { masuk: grouped.masuk.length, aktif: grouped.aktif.length, riwayat: grouped.riwayat.length };
-  const visible = tab === 'masuk' ? grouped.masuk : tab === 'aktif' ? grouped.aktif : grouped.riwayat;
+  const visible = tab === 'masuk' ? grouped.masuk : tab === 'aktif' ? grouped.aktif : tab === 'riwayat' ? grouped.riwayat : [];
 
   const tabCopy = {
     masuk: { title: 'Pesanan masuk', text: 'Menunggu persetujuanmu.', emptyTitle: 'Belum ada pesanan masuk', emptyText: 'Pesanan baru dari pembeli akan muncul di sini secara otomatis.' },
@@ -828,7 +858,29 @@ function Dashboard({ profile, onLogout, loggingOut }) {
             </div>
           )}
 
-          {tab === 'laporan' ? (
+          {tab === 'menu' ? (
+            <section className="seller-list-section">
+              <div className="seller-list-head">
+                <div><h2>Menu kantin</h2><p>Tandai menu yang habis agar tidak bisa dipesan pembeli.</p></div>
+                {menuList.length > 0 && <span className="seller-count-pill">{menuList.filter((item) => item.available).length}/{menuList.length} tersedia</span>}
+              </div>
+              {menuList.length === 0 ? (
+                <EmptyState icon={Utensils} title="Belum ada menu" text="Menu kantin akan tampil di sini setelah dibuat." />
+              ) : (
+                <ul className="seller-menu-list">
+                  {menuList.map((item) => (
+                    <li key={item.id} className="seller-menu-row">
+                      <span className="seller-line-emoji" aria-hidden="true">{item.emoji || '🍽️'}</span>
+                      <div className="seller-line-copy"><b>{item.name}</b><small>{rupiah(item.price)} · {item.available ? 'Tersedia' : 'Habis'}</small></div>
+                      <button className="button button-secondary seller-menu-toggle" type="button" disabled={menuBusyIds.has(item.id)} aria-pressed={!item.available} onClick={() => toggleMenuAvailability(item)}>
+                        {menuBusyIds.has(item.id) ? <LoaderCircle className="spin" size={14} /> : item.available ? 'Tandai habis' : 'Tersedia lagi'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : tab === 'laporan' ? (
             <section className="seller-report">
               <div className="section-heading">
                 <div><h2>Laporan hari ini</h2><p>{longDateFormatter.format(new Date())}</p></div>
@@ -974,7 +1026,13 @@ function App() {
     const unsubscribe = onSellerAuthChange((event, session) => {
       if (!alive) return;
       if (event === 'SIGNED_OUT' || !session) {
-        setAuth({ loading: false, session: null, profile: null, error: '' });
+        setAuth({ loading: false, session: null, profile: null, error: event === 'SIGNED_OUT' ? 'Sesi berakhir. Silakan masuk lagi.' : '' });
+      } else if (event === 'SIGNED_IN') {
+        setAuth((previous) => ({ ...previous, session }));
+        // Sesi bisa diganti dari tab/aplikasi lain; muat ulang profilnya.
+        loadSellerProfile()
+          .then((profile) => { if (alive) setAuth((previous) => ({ ...previous, session, profile, error: profile ? '' : previous.error })); })
+          .catch((profileError) => { if (alive) setAuth((previous) => ({ ...previous, session, error: friendlyError(profileError) })); });
       } else if (event === 'TOKEN_REFRESHED') {
         setAuth((previous) => (previous.session ? { ...previous, session } : previous));
       }
@@ -1061,6 +1119,11 @@ function App() {
   }
 
   return <Dashboard profile={profile} onLogout={handleLogout} loggingOut={loggingOut} />;
+}
+
+// Service worker hanya di luar Tauri dan hanya untuk build produksi.
+if ('serviceWorker' in navigator && import.meta.env.PROD && !window.__TAURI_INTERNALS__) {
+  navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
 
 createRoot(document.getElementById('root')).render(<App />);

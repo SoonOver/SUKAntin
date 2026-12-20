@@ -659,6 +659,14 @@ begin
       if v_order.payment_status = 'LUNAS' then
         raise exception 'PESANAN_SUDAH_DIBAYAR';
       end if;
+      -- Pembayaran digital yang masih berjalan bisa settle setelah dibatalkan;
+      -- tolak dulu, atau tunggu notifikasi expire/failure dari Midtrans.
+      if exists (
+        select 1 from public.payments p
+         where p.order_id = v_order.id and p.status = 'PENDING'
+      ) then
+        raise exception 'PESANAN_SEDANG_DIBAYAR';
+      end if;
       if v_reason is null then
         raise exception 'ALASAN_WAJIB';
       end if;
@@ -900,7 +908,8 @@ declare
 begin
   perform pg_advisory_xact_lock(hashtextextended('payment:' || p_order_id, 0));
 
-  select * into v_order from public.orders where id = p_order_id;
+  -- Kunci baris: bersaing dengan seller_update_order (batal) dan webhook.
+  select * into v_order from public.orders where id = p_order_id for update;
   if not found then
     raise exception 'PESANAN_TIDAK_ADA';
   end if;
@@ -910,8 +919,16 @@ begin
   if v_order.status = 'DIBATALKAN' then
     raise exception 'PESANAN_DIBATALKAN';
   end if;
+  if v_order.payment_method = 'TUNAI' then
+    raise exception 'BUKAN_PEMBAYARAN_DIGITAL';
+  end if;
   if p_gross_amount is null or p_gross_amount < 1 then
     raise exception 'NOMINAL_TIDAK_VALID';
+  end if;
+  -- Nominal tidak boleh dipercaya dari pemanggil, walau saat ini hanya Edge
+  -- Function yang memanggil.
+  if p_gross_amount <> v_order.total then
+    raise exception 'NOMINAL_TIDAK_COCOK';
   end if;
 
   select * into v_payment
@@ -946,6 +963,43 @@ begin
   );
 end;
 $fn$;
+
+-- ---------------------------------------------------------------------------
+-- Integritas data tambahan
+-- NOT VALID: baris lama tetap bisa dimigrasikan, baris baru tetap diperiksa.
+-- ---------------------------------------------------------------------------
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'payments_order_id_fkey' and conrelid = 'public.payments'::regclass) then
+    alter table public.payments add constraint payments_order_id_fkey
+      foreign key (order_id) references public.orders(id) on delete cascade not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'ratings_order_id_fkey' and conrelid = 'public.ratings'::regclass) then
+    alter table public.ratings add constraint ratings_order_id_fkey
+      foreign key (order_id) references public.orders(id) on delete cascade not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'ratings_stall_id_fkey' and conrelid = 'public.ratings'::regclass) then
+    alter table public.ratings add constraint ratings_stall_id_fkey
+      foreign key (stall_id) references public.stalls(id) on delete cascade not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'orders_total_nonnegative' and conrelid = 'public.orders'::regclass) then
+    alter table public.orders add constraint orders_total_nonnegative check (total >= 0) not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'orders_status_valid' and conrelid = 'public.orders'::regclass) then
+    alter table public.orders add constraint orders_status_valid check (status in ('MENUNGGU_PERSETUJUAN', 'DITERIMA', 'DIPROSES', 'SIAP', 'SELESAI', 'DIBATALKAN')) not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'payments_gross_amount_nonnegative' and conrelid = 'public.payments'::regclass) then
+    alter table public.payments add constraint payments_gross_amount_nonnegative check (gross_amount >= 0) not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'payments_status_valid' and conrelid = 'public.payments'::regclass) then
+    alter table public.payments add constraint payments_status_valid check (status in ('PENDING', 'PAID', 'FAILED', 'REFUNDED', 'PARTIAL_REFUND', 'SUPERSEDED')) not valid;
+  end if;
+end $$;
+
+-- Pesanan baru dari RPC selalu menunggu persetujuan kantin; default lama
+-- ('DITERIMA') menyesatkan bila ada insert service role tanpa status eksplisit.
+alter table public.orders alter column status set default 'MENUNGGU_PERSETUJUAN';
 
 -- order_events: klien hanya membaca; RPC/service role yang menulis.
 revoke all on public.order_events from anon, authenticated;

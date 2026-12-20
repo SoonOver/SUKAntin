@@ -67,7 +67,8 @@ Payment status: `BELUM_LUNAS`, `LUNAS`, `DIKEMBALIKAN`. Metode: `QRIS`, `TRANSFE
 - Group per `menu_items.stall`. Satu order per kantin: id `gen_random_uuid()::text`, `order_code` unik `SUKA-` + 5 karakter alfanumerik, `group_id` sama, `stall_id`, `stall_ids = [stall_id]`, `status = 'MENUNGGU_PERSETUJUAN'`, `history` diisi satu entri awal, `buyer_id = auth.uid()`.
 - Idempotensi: jika `(buyer_id, idempotency_key)` sudah ada, kembalikan order yang sudah ada tanpa membuat baru.
 - Return: `{"group_id":"...","orders":[{"id":"...","stall_id":"...","order_code":"...","access_token":"...","total":1234}]}`
-- Error message ber-kode: `KERANJANG_KOSONG`, `ITEM_TIDAK_ADA`, `STOK_HABIS`, `QTY_TIDAK_VALID`.
+- Rate limit: maksimal 5 kelompok pesanan per pembeli per menit (`TERLALU_BANYAK_PERMINTAAN`); replay idempoten tidak dihitung.
+- Error message ber-kode: `KERANJANG_KOSONG`, `ITEM_TIDAK_ADA`, `STOK_HABIS`, `QTY_TIDAK_VALID`, `TERLALU_BANYAK_PERMINTAAN`.
 
 ### `get_order_status(p_code text, p_token uuid) returns jsonb`
 - Grant ke `anon` dan `authenticated`. Cocokkan `order_code` + `access_token` (keduanya harus benar).

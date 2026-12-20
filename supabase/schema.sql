@@ -349,6 +349,19 @@ begin
     end if;
   end if;
 
+  -- Rate limit: maksimal 5 kelompok pesanan per pembeli per menit. Lock per
+  -- pembeli agar dua request bersamaan tidak lolos bersamaan. Replay
+  -- idempoten sudah kembali di atas dan tidak ikut dihitung.
+  perform pg_advisory_xact_lock(hashtextextended(v_uid::text, 0));
+  if (
+    select count(distinct coalesce(o.group_id, o.id))
+      from public.orders o
+     where o.buyer_id = v_uid
+       and o.created_at > now() - interval '1 minute'
+  ) >= 5 then
+    raise exception 'TERLALU_BANYAK_PERMINTAAN';
+  end if;
+
   -- Pass 1: validasi bentuk baris dan gabungkan menu_id duplikat. Batas qty
   -- berlaku untuk total per menu, bukan hanya per baris.
   for v_item in select value from jsonb_array_elements(p_items)

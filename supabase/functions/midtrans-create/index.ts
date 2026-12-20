@@ -1,10 +1,14 @@
 // Supabase Edge Function: buat transaksi Midtrans Snap (QRIS / Virtual Account).
-// Mengembalikan { configured: false } bila kunci Midtrans belum diisi, agar aplikasi
-// otomatis memakai mode simulasi.
+// Klien hanya mengirim order_id + metode; gross_amount selalu dihitung ulang
+// dari data pesanan di server. Service role key dan Midtrans Server Key hanya
+// ada di Edge Function ini, tidak pernah dikirim ke aplikasi.
+// order_id yang dikirim ke Midtrans adalah id baris payments (bukan orders.id),
+// sehingga webhook bisa mengikat notifikasi ke percobaan pembayaran yang tepat.
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 const json = (body: unknown, status = 200) =>
@@ -13,80 +17,261 @@ const json = (body: unknown, status = 200) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 
+// Semua panggilan jaringan diberi batas waktu agar request tidak menggantung.
+const request = (url: string, init: RequestInit = {}, timeoutMs = 15000) =>
+  fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+
+const asObject = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+
 const PAYMENTS_BY_METHOD: Record<string, string[]> = {
   QRIS: ['other_qris'],
   TRANSFER_VA: ['bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel', 'other_va'],
 };
 
-Deno.serve(async (req) => {
+type OrderLine = { price?: unknown; qty?: unknown };
+
+type OrderRow = {
+  id: string;
+  total: number;
+  status: string;
+  payment_status: string | null;
+  buyer_id: string | null;
+  stall_id: string | null;
+  lines: OrderLine[] | null;
+};
+
+const handle = async (req: Request): Promise<Response> => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
-  const serverKey = Deno.env.get('MIDTRANS_SERVER_KEY') ?? '';
-  if (!serverKey) {
-    return json({ configured: false, mode: 'demo' });
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/+$/, '');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  if (!supabaseUrl || !anonKey || !serviceKey) {
+    return json({ error: 'Konfigurasi server tidak lengkap' }, 500);
   }
 
-  let payload: { order_id?: string; gross_amount?: number; method?: string; customer_name?: string };
+  // 1. Verifikasi JWT pemanggil (sesi anonim Supabase tetap menghasilkan JWT).
+  const authHeader = req.headers.get('Authorization') ?? '';
+  const jwt = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!jwt) return json({ error: 'Tidak terautentikasi' }, 401);
+
+  const userResponse = await request(
+    `${supabaseUrl}/auth/v1/user`,
+    { headers: { apikey: anonKey, Authorization: `Bearer ${jwt}` } },
+    10000,
+  );
+  if (!userResponse.ok) return json({ error: 'Sesi tidak valid' }, 401);
+  const user = await userResponse.json().catch(() => null) as { id?: unknown } | null;
+  const userId = typeof user?.id === 'string' ? user.id : '';
+  if (!userId) return json({ error: 'Sesi tidak valid' }, 401);
+
+  let rawPayload: unknown;
   try {
-    payload = await req.json();
+    rawPayload = await req.json();
   } catch {
     return json({ error: 'Body tidak valid' }, 400);
   }
+  const payload = asObject(rawPayload);
+  if (!payload) return json({ error: 'Body tidak valid' }, 400);
 
   const orderId = String(payload.order_id ?? '').trim();
-  const grossAmount = Number(payload.gross_amount);
-  if (!orderId || !Number.isInteger(grossAmount) || grossAmount < 1) {
-    return json({ error: 'order_id dan gross_amount wajib valid' }, 400);
+  if (!orderId || orderId.length > 100) return json({ error: 'order_id tidak valid' }, 400);
+
+  const serviceHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    'Content-Type': 'application/json',
+  };
+
+  // 2. Muat pesanan dengan service role dan pastikan pemanggil pemiliknya.
+  const orderResponse = await request(
+    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=id,total,status,payment_status,buyer_id,stall_id,lines`,
+    { headers: { ...serviceHeaders, Accept: 'application/json' } },
+  );
+  if (!orderResponse.ok) return json({ error: 'Gagal memuat pesanan' }, 502);
+
+  const orderRows = await orderResponse.json().catch(() => []);
+  const order: OrderRow | undefined = Array.isArray(orderRows) ? orderRows[0] : undefined;
+  if (!order) return json({ error: 'Pesanan tidak ditemukan' }, 404);
+  if (order.buyer_id !== userId) return json({ error: 'Pesanan ini bukan milikmu' }, 403);
+  if (order.status === 'DIBATALKAN') return json({ error: 'Pesanan sudah dibatalkan' }, 409);
+  if (order.payment_status === 'LUNAS') return json({ error: 'Pesanan sudah lunas' }, 409);
+
+  // 3. gross_amount dihitung ulang dari baris pesanan di database, bukan dari
+  //    klien. Baris lama tanpa harga memakai total yang tersimpan.
+  const lines = Array.isArray(order.lines) ? order.lines : [];
+  const numericLines = lines.map((line) => ({
+    price: Number(line?.price),
+    qty: Number(line?.qty),
+  }));
+  const hasPricedLines = numericLines.length > 0
+    && numericLines.every((line) => Number.isFinite(line.price) && Number.isFinite(line.qty));
+
+  if (hasPricedLines && numericLines.some((line) =>
+    !Number.isInteger(line.price) || line.price < 0
+    || !Number.isInteger(line.qty) || line.qty < 1
+  )) {
+    return json({ error: 'Rincian pesanan tidak valid' }, 409);
   }
 
-  const isProduction = (Deno.env.get('MIDTRANS_IS_PRODUCTION') ?? 'false') === 'true';
-  const snapHost = isProduction ? 'https://app.midtrans.com' : 'https://app.sandbox.midtrans.com';
-  const enabledPayments = PAYMENTS_BY_METHOD[String(payload.method ?? '')] ?? undefined;
+  const linesTotal = hasPricedLines
+    ? numericLines.reduce((sum, line) => sum + line.price * line.qty, 0)
+    : 0;
+  const storedTotal = Number(order.total);
 
-  const snapResponse = await fetch(`${snapHost}/snap/v1/transactions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Basic ${btoa(`${serverKey}:`)}`,
-    },
-    body: JSON.stringify({
-      transaction_details: { order_id: orderId, gross_amount: grossAmount },
-      ...(enabledPayments ? { enabled_payments: enabledPayments } : {}),
-      customer_details: payload.customer_name ? { first_name: payload.customer_name } : undefined,
-    }),
+  if (hasPricedLines && linesTotal !== storedTotal) {
+    return json({ error: 'Total pesanan tidak konsisten dengan rincian' }, 409);
+  }
+
+  const grossAmount = hasPricedLines ? linesTotal : storedTotal;
+  if (!Number.isSafeInteger(grossAmount) || grossAmount < 1) {
+    return json({ error: 'Total pesanan tidak valid' }, 400);
+  }
+
+  const serverKey = Deno.env.get('MIDTRANS_SERVER_KEY') ?? '';
+  if (!serverKey) {
+    // Mode demo: aplikasi memakai simulasi pembayaran lokal.
+    return json({ configured: false, mode: 'demo', gross_amount: grossAmount });
+  }
+
+  const method = String(payload.method ?? '').trim().toUpperCase();
+  const enabledPayments = PAYMENTS_BY_METHOD[method];
+  if (!enabledPayments) {
+    return json({ error: 'Metode pembayaran tidak didukung Midtrans' }, 400);
+  }
+
+  // 4. Simpan/refresh baris payments SEBELUM memanggil Midtrans, agar webhook
+  //    selalu menemukan baris pembayaran walau Snap gagal di tengah jalan.
+  const paymentQuery = `${supabaseUrl}/rest/v1/payments?order_id=eq.${encodeURIComponent(orderId)}&select=id,status&order=created_at.desc,id.desc&limit=1`;
+  const paymentResponse = await request(paymentQuery, {
+    headers: { ...serviceHeaders, Accept: 'application/json' },
   });
+  if (!paymentResponse.ok) return json({ error: 'Gagal membaca pembayaran' }, 502);
+
+  const paymentRows = await paymentResponse.json().catch(() => []);
+  const existingPayment: { id: string; status: string } | undefined = Array.isArray(paymentRows)
+    ? paymentRows[0]
+    : undefined;
+  if (existingPayment?.status === 'PAID') {
+    return json({ error: 'Pembayaran sudah lunas' }, 409);
+  }
+  // Baris REFUNDED/PARTIAL_REFUND adalah catatan historis; buat baris baru untuk
+  // percobaan bayar berikutnya alih-alih menimpa catatan refund.
+  const reusablePayment = existingPayment && !['REFUNDED', 'PARTIAL_REFUND'].includes(existingPayment.status)
+    ? existingPayment
+    : undefined;
+
+  const paymentBody = {
+    order_id: orderId,
+    provider: 'midtrans',
+    method,
+    gross_amount: grossAmount,
+    status: 'PENDING',
+    updated_at: new Date().toISOString(),
+  };
+
+  // ID baris payment dipakai sebagai order_id Midtrans, sehingga webhook selalu
+  // kembali ke baris percobaan yang tepat walau ada beberapa baris per pesanan.
+  let paymentId: string;
+  if (reusablePayment) {
+    const updateResponse = await request(
+      `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(reusablePayment.id)}`,
+      {
+        method: 'PATCH',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify(paymentBody),
+      },
+    );
+    if (!updateResponse.ok) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
+    paymentId = reusablePayment.id;
+  } else {
+    const insertResponse = await request(`${supabaseUrl}/rest/v1/payments?select=id`, {
+      method: 'POST',
+      headers: { ...serviceHeaders, Prefer: 'return=representation' },
+      body: JSON.stringify(paymentBody),
+    });
+    if (!insertResponse.ok) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
+    const insertedRows = await insertResponse.json().catch(() => []);
+    const inserted = Array.isArray(insertedRows) ? insertedRows[0] : undefined;
+    if (!inserted?.id) return json({ error: 'Gagal menyimpan pembayaran' }, 502);
+    paymentId = String(inserted.id);
+  }
+
+  // 5. Buat transaksi Snap. custom_field1 menyimpan order_id aplikasi agar
+  //    transaksi tetap mudah ditelusuri di dashboard Midtrans.
+  const isProduction = (Deno.env.get('MIDTRANS_IS_PRODUCTION') ?? 'false') === 'true';
+  const snapHost = (
+    Deno.env.get('MIDTRANS_SNAP_URL')
+      ?? (isProduction ? 'https://app.midtrans.com' : 'https://app.sandbox.midtrans.com')
+  ).replace(/\/+$/, '');
+  const customerName = typeof payload.customer_name === 'string'
+    ? payload.customer_name.trim().slice(0, 50)
+    : '';
+
+  const snapResponse = await request(
+    `${snapHost}/snap/v1/transactions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Basic ${btoa(`${serverKey}:`)}`,
+      },
+      body: JSON.stringify({
+        transaction_details: { order_id: paymentId, gross_amount: grossAmount },
+        custom_field1: orderId,
+        enabled_payments: enabledPayments,
+        customer_details: customerName ? { first_name: customerName } : undefined,
+      }),
+    },
+    20000,
+  );
 
   const snapData = await snapResponse.json().catch(() => ({}));
   if (!snapResponse.ok || !snapData.token) {
-    return json({ error: snapData.error_messages ?? snapData.status_message ?? 'Gagal membuat transaksi Midtrans' }, 502);
+    return json(
+      { error: snapData.error_messages ?? snapData.status_message ?? 'Gagal membuat transaksi Midtrans' },
+      502,
+    );
   }
 
-  const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  await fetch(`${supabaseUrl}/rest/v1/payments`, {
-    method: 'POST',
-    headers: {
-      apikey: serviceKey,
-      Authorization: `Bearer ${serviceKey}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=minimal',
+  // 6. Simpan token pada baris payment yang sama. Kalau langkah ini gagal, token
+  //    tetap dikembalikan ke klien dan webhook tetap menemukan baris lewat id.
+  const saveTokenResponse = await request(
+    `${supabaseUrl}/rest/v1/payments?id=eq.${encodeURIComponent(paymentId)}`,
+    {
+      method: 'PATCH',
+      headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        snap_token: snapData.token,
+        redirect_url: snapData.redirect_url ?? null,
+        updated_at: new Date().toISOString(),
+      }),
     },
-    body: JSON.stringify({
-      order_id: orderId,
-      provider: 'midtrans',
-      method: payload.method ?? null,
-      gross_amount: grossAmount,
-      status: 'PENDING',
-      snap_token: snapData.token,
-      redirect_url: snapData.redirect_url ?? null,
-    }),
-  });
+  );
+  if (!saveTokenResponse.ok) {
+    // Jangan log isi respons: bisa memuat data pembayaran.
+    console.error('Gagal menyimpan snap_token, status:', saveTokenResponse.status);
+  }
 
   return json({
     configured: true,
     token: snapData.token,
     redirect_url: snapData.redirect_url,
+    gross_amount: grossAmount,
   });
+};
+
+Deno.serve(async (req) => {
+  try {
+    return await handle(req);
+  } catch (error) {
+    // Timeout / gangguan jaringan / body rusak: balas JSON, jangan bocorkan detail.
+    console.error('midtrans-create:', error instanceof Error ? error.message : String(error));
+    return json({ error: 'Terjadi kesalahan server' }, 500);
+  }
 });

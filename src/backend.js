@@ -7,6 +7,99 @@ export const SUPABASE_KEY = 'sb_publishable_w0FB65FYZoWtbesSSE-e8g_x27k3bzV';
 
 export const backend = createClient(SUPABASE_URL, SUPABASE_KEY);
 
+// Struk pesanan: {code, token} disimpan per order id supaya status tetap bisa dicek tanpa akun.
+const RECEIPTS_KEY = 'sukantin.v2.receipts';
+
+const readReceipts = () => {
+  if (typeof window === 'undefined') return {};
+  try {
+    const value = JSON.parse(window.localStorage.getItem(RECEIPTS_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeReceipts = (receipts) => {
+  if (typeof window === 'undefined') return;
+  try {
+    // Batasi ukuran supaya localStorage tidak tumbuh tanpa batas.
+    const entries = Object.entries(receipts);
+    const kept = entries.length > 200
+      ? Object.fromEntries(entries.sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0)).slice(0, 200))
+      : receipts;
+    window.localStorage.setItem(RECEIPTS_KEY, JSON.stringify(kept));
+  } catch {
+    // Aplikasi tetap jalan bila storage penuh atau dimatikan.
+  }
+};
+
+// Simpan beberapa struk sekaligus: satu baca + satu tulis localStorage.
+const saveReceipts = (entries) => {
+  if (typeof window === 'undefined' || !Array.isArray(entries) || !entries.length) return;
+  const receipts = readReceipts();
+  let changed = false;
+  for (const [orderId, receipt] of entries) {
+    if (!orderId || !receipt) continue;
+    const previous = receipts[orderId] || {};
+    const next = {
+      code: receipt.code || receipt.order_code || previous.code || null,
+      token: receipt.token || receipt.access_token || previous.token || null,
+    };
+    if (!next.code && !next.token) continue;
+    if (previous.code === next.code && previous.token === next.token) continue;
+    receipts[orderId] = { ...next, savedAt: Date.now() };
+    changed = true;
+  }
+  if (changed) writeReceipts(receipts);
+};
+
+export const saveReceipt = (orderId, receipt) => saveReceipts([[orderId, receipt]]);
+
+export const getReceipt = (orderId) => (orderId ? readReceipts()[orderId] || null : null);
+
+export const clearReceipts = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(RECEIPTS_KEY);
+  } catch {
+    // Abaikan storage yang tidak tersedia.
+  }
+};
+
+// Sesi anonim Supabase dibuat sekali di belakang layar; pembeli tidak perlu akun.
+let sessionPromise = null;
+export const ensureSession = async () => {
+  const { data, error } = await backend.auth.getSession();
+  if (error) throw error;
+  if (data?.session) return data.session;
+  if (!sessionPromise) {
+    sessionPromise = (async () => {
+      // Cek ulang: pemanggil lain bisa saja baru membuat sesi saat kita menunggu.
+      const { data: latest, error: latestError } = await backend.auth.getSession();
+      if (latestError) throw latestError;
+      if (latest?.session) return latest.session;
+      const { data: signed, error: signInError } = await backend.auth.signInAnonymously();
+      if (signInError) throw signInError;
+      if (!signed?.session) throw new Error('SESI_TIDAK_TERSEDIA');
+      return signed.session;
+    })().finally(() => {
+      sessionPromise = null;
+    });
+  }
+  return sessionPromise;
+};
+
+// Reset demo: keluar dari sesi anonim supaya perangkat mulai dengan identitas baru.
+export const resetSession = async () => {
+  try {
+    // Scope lokal tidak butuh jaringan; sesi anonim di server tidak menyimpan data yang berguna.
+    await backend.auth.signOut({ scope: 'local' });
+  } catch {
+    // Abaikan; data lokal tetap direset walau storage tidak tersedia.
+  }
+};
+
 export const loadCatalog = async () => {
   const [stallResult, itemResult] = await Promise.all([
     backend.from('stalls').select('*').order('id'),
@@ -44,71 +137,108 @@ export const loadCatalog = async () => {
   };
 };
 
-const toOrderRow = (order) => ({
-  id: order.id,
-  lines: order.lines || [],
-  stall_ids: order.stallIds || [],
-  status: order.status,
-  payment_method: order.paymentMethod ?? null,
-  payment_status: order.paymentStatus ?? null,
-  cash_payments: order.cashPayments || {},
-  table_number: order.table ?? null,
-  total: order.total ?? 0,
-  created_at: new Date(order.createdAt || Date.now()).toISOString(),
-  history: order.history || [],
-  cancellation_reason: order.cancellationReason ?? null,
+const normalizeLines = (lines) => (Array.isArray(lines) ? lines : []).map((line) => {
+  if (!line || typeof line !== 'object') return line;
+  return { ...line, itemId: line.itemId || line.menu_id || line.item_id || line.id };
 });
 
-const fromOrderRow = (row) => ({
-  id: row.id,
-  lines: row.lines || [],
-  stallIds: row.stall_ids || [],
-  status: row.status,
-  paymentMethod: row.payment_method,
-  paymentStatus: row.payment_status,
-  cashPayments: row.cash_payments || {},
-  table: row.table_number,
-  total: row.total,
-  createdAt: new Date(row.created_at).getTime(),
-  history: row.history || [],
-  ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
-});
+const fromOrderRow = (row) => {
+  const createdAt = new Date(row.created_at).getTime();
+  return {
+    id: row.id,
+    orderCode: row.order_code || null,
+    groupId: row.group_id || null,
+    stallId: row.stall_id || null,
+    lines: normalizeLines(row.lines),
+    stallIds: Array.isArray(row.stall_ids) && row.stall_ids.length ? row.stall_ids : row.stall_id ? [row.stall_id] : [],
+    status: row.status,
+    paymentMethod: row.payment_method,
+    paymentStatus: row.payment_status,
+    cashPayments: row.cash_payments && typeof row.cash_payments === 'object' && !Array.isArray(row.cash_payments) ? row.cash_payments : {},
+    table: row.table_number,
+    total: Number(row.total || 0),
+    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    history: Array.isArray(row.history) ? row.history : [],
+    note: row.note || null,
+    ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
+  };
+};
 
+// RLS otomatis membatasi hasil ke pesanan milik sesi ini.
 export const fetchOrders = async () => {
+  await ensureSession();
   const { data, error } = await backend.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
   if (error) throw error;
+  saveReceipts((data || []).map((row) => [row.id, { code: row.order_code, token: row.access_token }]));
   return (data || []).map(fromOrderRow);
 };
 
-export const saveOrder = async (order) => {
-  const { error } = await backend.from('orders').upsert(toOrderRow(order));
+// Pesanan dibuat hanya lewat RPC create_orders; klien tidak pernah mengirim harga.
+export const createOrders = async ({ lines, tableNumber = null, paymentMethod = 'QRIS', idempotencyKey = null, note = null } = {}) => {
+  await ensureSession();
+  const items = (Array.isArray(lines) ? lines : []).flatMap((line) => {
+    const menuId = line?.menu_id || line?.itemId || line?.item?.id || line?.id;
+    if (!menuId) return [];
+    const qty = Math.floor(Number(line?.qty));
+    if (!Number.isFinite(qty) || qty < 1) throw new Error('QTY_TIDAK_VALID');
+    const lineNote = typeof line?.note === 'string' ? line.note.trim() : '';
+    return [{ menu_id: menuId, qty, ...(lineNote ? { note: lineNote } : {}) }];
+  });
+  if (!items.length) throw new Error('KERANJANG_KOSONG');
+  const { data, error } = await backend.rpc('create_orders', {
+    p_items: items,
+    p_table_number: tableNumber ?? null,
+    p_payment_method: paymentMethod,
+    p_idempotency_key: idempotencyKey,
+    p_note: note,
+  });
   if (error) throw error;
+  const created = Array.isArray(data?.orders) ? data.orders : [];
+  saveReceipts(created.map((order) => [order?.id, order]));
+  return data || null;
 };
 
-export const deleteAllOrders = async () => {
-  const { error } = await backend.from('orders').delete().neq('id', '');
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Status publik: cukup kode pesanan + token dari struk, tanpa login.
+export const getOrderStatus = async (code, token) => {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const cleanToken = String(token || '').trim().toLowerCase();
+  // Token adalah kolom uuid; validasi dulu supaya input URL tidak menjadi error cast di server.
+  if (!cleanCode || cleanCode.length > 64 || !UUID_PATTERN.test(cleanToken)) return null;
+  const { data, error } = await backend.rpc('get_order_status', { p_code: cleanCode, p_token: cleanToken });
   if (error) throw error;
+  return data || null;
 };
 
-export const saveRating = async (entry) => {
+export const saveRating = async (entry = {}) => {
+  const stars = Number(entry.stars);
+  if (!entry.orderId || !entry.stallId || !Number.isInteger(stars) || stars < 1 || stars > 5) {
+    throw new Error('RATING_TIDAK_VALID');
+  }
+  await ensureSession();
   const { error } = await backend.from('ratings').insert({
     order_id: entry.orderId,
     stall_id: entry.stallId,
-    stars: entry.stars,
-    comment: entry.comment || '',
+    stars,
+    comment: typeof entry.comment === 'string' ? entry.comment.slice(0, 500) : '',
   });
   if (error) throw error;
 };
 
-export const startMidtransPayment = async ({ orderId, grossAmount, method, customerName }) => {
+export const startMidtransPayment = async ({ orderId, method, customerName } = {}) => {
+  if (!orderId) throw new Error('ORDER_TIDAK_VALID');
+  await ensureSession();
   const { data, error } = await backend.functions.invoke('midtrans-create', {
-    body: { order_id: orderId, gross_amount: grossAmount, method, customer_name: customerName },
+    body: { order_id: orderId, method, customer_name: customerName },
   });
   if (error) throw error;
   return data;
 };
 
 export const fetchPayment = async (orderId) => {
+  if (!orderId) return null;
+  await ensureSession();
   const { data, error } = await backend
     .from('payments')
     .select('*')
@@ -120,10 +250,22 @@ export const fetchPayment = async (orderId) => {
   return data;
 };
 
-export const subscribeOrders = (onChange) => {
+let channelSeq = 0;
+export const subscribeOrders = (onChange, onStatus) => {
+  // Topik unik per langganan supaya dua subscribe tidak bertabrakan.
+  const topic = `orders-sync-${Date.now()}-${++channelSeq}`;
   const channel = backend
-    .channel('orders-sync')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, onChange)
-    .subscribe();
-  return () => { backend.removeChannel(channel); };
+    .channel(topic)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload) => {
+      if (typeof onChange === 'function') onChange(payload);
+    })
+    .subscribe((status) => {
+      if (typeof onStatus === 'function') onStatus(status);
+    });
+  let removed = false;
+  return () => {
+    if (removed) return;
+    removed = true;
+    backend.removeChannel(channel);
+  };
 };

@@ -1,15 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeft, ArrowRight, Banknote, BatteryFull, BellRing, Check, CheckCircle2,
   ChevronRight, Clock3, Compass, Copy, CreditCard, Download,
   Heart, House, Info, MapPin, Minus, PackageCheck, Plus, QrCode, ReceiptText,
-  RefreshCw, ScanLine, Search, ShieldCheck, ShoppingBag, Signal, SlidersHorizontal,
+  ScanLine, Search, Share2, ShieldCheck, ShoppingBag, Signal, SlidersHorizontal,
   Sparkles, Star, Store, Trash2, TriangleAlert, UserRound, Utensils, Wifi, WifiOff,
   X, CircleHelp, Camera, CookingPot, ThumbsUp, LogOut,
 } from 'lucide-react';
 import { applyCatalog, getItem, getStall, menuItems, money, orderStatusMeta, paymentMethods, safeParse, safeStore, stalls } from './data.js';
-import { deleteAllOrders, fetchOrders, fetchPayment, loadCatalog, saveOrder, saveRating as saveRatingRemote, startMidtransPayment, subscribeOrders } from './backend.js';
+import { clearReceipts, createOrders, ensureSession, fetchOrders, fetchPayment, getOrderStatus, getReceipt, loadCatalog, resetSession, saveRating as saveRatingRemote, startMidtransPayment, subscribeOrders } from './backend.js';
 import './style.css';
 
 const STORAGE = {
@@ -22,30 +22,116 @@ const STORAGE = {
   table: 'sukantin.v2.table',
 };
 
+const MAX_LINE_QTY = 20;
+const PENDING_ORDER_TTL = 10 * 60 * 1000;
+const PUBLIC_APP_URL = 'https://soonover.github.io/SUKAntin/';
+const CHECKOUT_KEY_STORAGE = 'sukantin.v2.checkoutKey';
+
+// Kunci idempotensi disimpan per tab supaya retry setelah reload tetap memakai kunci yang sama.
+const readStoredCheckoutKey = () => {
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem(CHECKOUT_KEY_STORAGE) || 'null');
+    return value && typeof value.signature === 'string' && typeof value.key === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+};
+const storeCheckoutKey = (value) => {
+  try {
+    if (value) window.sessionStorage.setItem(CHECKOUT_KEY_STORAGE, JSON.stringify(value));
+    else window.sessionStorage.removeItem(CHECKOUT_KEY_STORAGE);
+  } catch {
+    // Tanpa storage, kunci tetap hidup selama halaman belum dimuat ulang.
+  }
+};
+
+const cartSignatureOf = (cartValue) => Object.entries(cartValue || {}).flatMap(([id, line]) => {
+  const item = getItem(id);
+  if (!item) return [];
+  const qty = typeof line === 'number' ? line : Number(line?.qty || 0);
+  if (!Number.isFinite(qty) || qty < 1) return [];
+  return [`${item.id}:${Math.floor(qty)}:${typeof line?.note === 'string' ? line.note : ''}`];
+}).sort().join('|');
+
 const normalizeCart = (saved) => {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
   return Object.fromEntries(Object.entries(saved).flatMap(([id, value]) => {
-    if (!getItem(id)) return [];
-    const qty = typeof value === 'number' ? value : Number(value?.qty || 0);
-    if (!Number.isFinite(qty) || qty < 1) return [];
-    return [[id, { qty: Math.floor(qty), note: typeof value?.note === 'string' ? value.note : '' }]];
+    const rawQty = typeof value === 'number' ? value : Number(value?.qty || 0);
+    if (!Number.isFinite(rawQty) || rawQty < 1) return [];
+    return [[id, { qty: Math.min(MAX_LINE_QTY, Math.floor(rawQty)), note: typeof value?.note === 'string' ? value.note : '' }]];
   }));
 };
 
 const timeFormatter = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' });
 const dateFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const IS_TAURI = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.isTauri);
-const shortDate = (time) => dateFormatter.format(new Date(time));
+const shortDate = (time) => {
+  const date = new Date(Number(time));
+  return Number.isFinite(date.getTime()) ? dateFormatter.format(date) : '—';
+};
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]?.toUpperCase()).join('') || 'S';
+
+const readStatusFromUrl = () => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get('order') || '').trim().slice(0, 64);
+    if (!code) return null;
+    return { code, token: (params.get('token') || '').trim().slice(0, 64) };
+  } catch {
+    return null;
+  }
+};
+
+const orderErrorMessage = (error) => {
+  const text = String(error?.message || error || '');
+  if (text.includes('STOK_HABIS')) return 'Ada menu yang sedang habis. Perbarui keranjangmu.';
+  if (text.includes('ITEM_TIDAK_ADA')) return 'Ada menu yang tidak tersedia lagi.';
+  if (text.includes('QTY_TIDAK_VALID')) return 'Jumlah pesanan tidak valid.';
+  if (text.includes('KERANJANG_KOSONG')) return 'Keranjangmu masih kosong.';
+  if (text.includes('KERANJANG_TERLALU_BANYAK')) return 'Terlalu banyak item dalam satu pesanan.';
+  if (text.includes('METODE_TIDAK_VALID')) return 'Metode pembayaran tidak didukung.';
+  if (text.includes('TIDAK_TERAUTENTIKASI') || text.includes('SESI_TIDAK_TERSEDIA')) return 'Sesi belum siap. Periksa koneksi lalu coba lagi.';
+  if (/failed to fetch|networkerror|load failed|offline/i.test(text)) return 'Tidak ada koneksi. Periksa jaringan lalu coba lagi.';
+  return 'Pesanan gagal dibuat. Periksa koneksi lalu coba lagi.';
+};
+
+// Pertahankan pesanan optimistis yang belum muncul di server (mis. fetch balapan dengan create).
+const mergeRemoteOrders = (remote, local) => {
+  const ids = new Set(remote.map((order) => order.id));
+  const pending = local.filter((order) => order?.pendingSync && !ids.has(order.id) && Date.now() - Number(order.createdAt || 0) < PENDING_ORDER_TTL);
+  return [...pending, ...remote];
+};
+
+const shareBaseUrl = () => {
+  const configured = import.meta.env.VITE_PUBLIC_APP_URL;
+  if (configured) return String(configured);
+  if (typeof window === 'undefined') return PUBLIC_APP_URL;
+  // Di dalam Tauri window.location bukan alamat web yang bisa dibagikan.
+  if (IS_TAURI) return PUBLIC_APP_URL;
+  return `${window.location.origin}${window.location.pathname}`;
+};
+
+const statusActionLabel = (action) => ({
+  create: 'Pesanan dibuat',
+  terima: 'Diterima kantin',
+  proses: 'Sedang diproses',
+  siap: 'Siap diambil',
+  selesai: 'Selesai',
+  tolak: 'Ditolak kantin',
+  batal: 'Dibatalkan',
+  tunai_lunas: 'Tunai lunas',
+}[action] || action || 'Pembaruan status');
+
+const paymentStatusLabel = (status) => status === 'LUNAS' ? 'Lunas' : status === 'DIKEMBALIKAN' ? 'Dikembalikan' : 'Belum lunas';
 
 function FoodImage({ src, emoji = '🍽️', alt = '', className = '' }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [src]);
   return (
-    <div className={`food-image ${className}`} aria-label={alt || 'Foto makanan'}>
+    <div className={`food-image ${className}`} role={alt ? 'img' : undefined} aria-label={alt || undefined}>
       <span className="food-fallback" aria-hidden="true">{emoji}</span>
-      {src && !broken && <img src={src} alt={alt} loading="lazy" onError={() => setBroken(true)} />}
+      {src && !broken && <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />}
     </div>
   );
 }
@@ -153,14 +239,46 @@ function BottomNavigation({ active, count, onNavigate }) {
 }
 
 function Sheet({ children, onClose, label = 'Dialog' }) {
+  const sheetRef = useRef(null);
   useEffect(() => {
-    const onKey = (event) => { if (event.key === 'Escape') onClose(); };
+    const node = sheetRef.current;
+    const previousFocus = document.activeElement;
+    const focusable = () => (node
+      ? [...node.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((element) => !element.disabled && element.offsetParent !== null)
+      : []);
+    node?.focus();
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const elements = focusable();
+      if (!elements.length) {
+        event.preventDefault();
+        node?.focus();
+        return;
+      }
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
+    };
   }, [onClose]);
   return (
     <div className="sheet-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="bottom-sheet" role="dialog" aria-modal="true" aria-label={label}>
+      <section className="bottom-sheet" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} ref={sheetRef}>
         <div className="sheet-handle" />
         <button className="sheet-close" type="button" onClick={onClose} aria-label="Tutup"><X size={19} /></button>
         {children}
@@ -169,7 +287,8 @@ function Sheet({ children, onClose, label = 'Dialog' }) {
   );
 }
 
-function QRPreview() {
+// QR simulasi berisi ratusan elemen; memo supaya tidak dihitung ulang tiap detik hitung mundur.
+const QRPreview = memo(function QRPreview() {
   const size = 29;
   const isFinder = (x, y, left, top) => x >= left && x < left + 7 && y >= top && y < top + 7;
   const isDark = (x, y) => {
@@ -192,19 +311,23 @@ function QRPreview() {
       <rect x="12.1" y="12.1" width="4.8" height="4.8" rx="1" fill="#D9470F" />
     </svg>
   );
-}
+});
 
 function ScannerView({ onDetected, onInvalid }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const scanTimerRef = useRef(null);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const startingRef = useRef(false);
+  const cameraEpochRef = useRef(0);
   const [cameraState, setCameraState] = useState('idle');
   const [cameraMessage, setCameraMessage] = useState('');
   const [manualTable, setManualTable] = useState('');
   const [detectorAvailable, setDetectorAvailable] = useState(typeof window !== 'undefined' && 'BarcodeDetector' in window);
 
   const stopCamera = useCallback(() => {
+    cameraEpochRef.current += 1;
     if (scanTimerRef.current) window.clearInterval(scanTimerRef.current);
     scanTimerRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -213,9 +336,15 @@ function ScannerView({ onDetected, onInvalid }) {
     setCameraState('idle');
   }, []);
 
-  useEffect(() => () => {
-    if (scanTimerRef.current) window.clearInterval(scanTimerRef.current);
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (scanTimerRef.current) window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    };
   }, []);
 
   const parseCode = useCallback((value) => {
@@ -227,20 +356,29 @@ function ScannerView({ onDetected, onInvalid }) {
   }, [onDetected, onInvalid, stopCamera]);
 
   const startCamera = async () => {
+    if (startingRef.current || cameraState === 'on') return;
+    startingRef.current = true;
     setCameraMessage('');
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraState('error');
       setCameraMessage('Browser ini belum mendukung akses kamera. Masukkan nomor meja secara manual.');
+      startingRef.current = false;
       return;
     }
+    const epoch = cameraEpochRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (!mountedRef.current || epoch !== cameraEpochRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       setCameraState('on');
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
+      if (!mountedRef.current || epoch !== cameraEpochRef.current) return;
       if ('BarcodeDetector' in window) {
         try {
           const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
@@ -249,7 +387,7 @@ function ScannerView({ onDetected, onInvalid }) {
             busyRef.current = true;
             try {
               const codes = await detector.detect(videoRef.current);
-              if (codes?.[0]?.rawValue) parseCode(codes[0].rawValue);
+              if (mountedRef.current && codes?.[0]?.rawValue) parseCode(codes[0].rawValue);
             } catch { /* Camera remains available for manual entry. */ }
             busyRef.current = false;
           }, 750);
@@ -262,8 +400,11 @@ function ScannerView({ onDetected, onInvalid }) {
         setCameraMessage('Browser belum menyediakan pembaca QR otomatis. Kamu tetap bisa memasukkan nomor meja di bawah.');
       }
     } catch (error) {
+      if (!mountedRef.current || epoch !== cameraEpochRef.current) return;
       setCameraState('error');
       setCameraMessage(error?.name === 'NotAllowedError' ? 'Izin kamera belum diberikan. Masukkan nomor meja secara manual.' : 'Kamera tidak dapat dibuka di perangkat ini. Masukkan nomor meja secara manual.');
+    } finally {
+      startingRef.current = false;
     }
   };
 
@@ -301,12 +442,36 @@ function ScannerView({ onDetected, onInvalid }) {
 }
 
 function App() {
-  const [page, setPage] = useState('home');
+  const [initialStatus] = useState(() => readStatusFromUrl());
+  const [page, setPage] = useState(() => (initialStatus ? 'orderStatus' : 'home'));
   const [cart, setCart] = useState(() => normalizeCart(safeParse(STORAGE.cart, {})));
-  const [orders, setOrders] = useState(() => { const value = safeParse(STORAGE.orders, []); return Array.isArray(value) ? value : []; });
-  const [favorites, setFavorites] = useState(() => { const value = safeParse(STORAGE.favorites, []); return Array.isArray(value) ? value.filter((id) => Boolean(getItem(id))) : []; });
-  const [ratings, setRatings] = useState(() => { const value = safeParse(STORAGE.ratings, []); return Array.isArray(value) ? value : []; });
-  const [profileName, setProfileName] = useState(() => { const value = safeParse(STORAGE.profile, ''); return typeof value === 'string' ? value : ''; });
+  const [orders, setOrders] = useState(() => {
+    const value = safeParse(STORAGE.orders, []);
+    if (!Array.isArray(value)) return [];
+    // pendingSync hanya berlaku untuk sesi berjalan; jangan dibawa dari localStorage.
+    const seen = new Set();
+    return value.flatMap((order) => {
+      if (!order || typeof order !== 'object' || !order.id || seen.has(order.id)) return [];
+      seen.add(order.id);
+      const next = {
+        ...order,
+        lines: Array.isArray(order.lines) ? order.lines : [],
+        stallIds: Array.isArray(order.stallIds) ? order.stallIds : [],
+        history: Array.isArray(order.history) ? order.history : [],
+      };
+      delete next.pendingSync;
+      return [next];
+    });
+  });
+  const [favorites, setFavorites] = useState(() => { const value = safeParse(STORAGE.favorites, []); return Array.isArray(value) ? [...new Set(value.filter((id) => typeof id === 'string'))] : []; });
+  const [ratings, setRatings] = useState(() => {
+    const value = safeParse(STORAGE.ratings, []);
+    return Array.isArray(value) ? value.filter((rating) => {
+      const stars = Number(rating?.stars);
+      return rating && typeof rating === 'object' && rating.stallId && Number.isInteger(stars) && stars >= 1 && stars <= 5;
+    }) : [];
+  });
+  const [profileName, setProfileName] = useState(() => { const value = safeParse(STORAGE.profile, ''); return typeof value === 'string' ? value.slice(0, 32) : ''; });
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => safeParse(STORAGE.notifications, true) !== false);
   const [menuQuery, setMenuQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -323,9 +488,21 @@ function App() {
   const [paymentMethod, setPaymentMethod] = useState('QRIS');
   const [paymentExpiresAt, setPaymentExpiresAt] = useState(null);
   const [paymentSeconds, setPaymentSeconds] = useState(600);
+  const [paymentOrders, setPaymentOrders] = useState([]);
+  const [paymentTotal, setPaymentTotal] = useState(0);
   const [midtransPayment, setMidtransPayment] = useState(null);
+  const [statusLookup, setStatusLookup] = useState(() => initialStatus || { code: '', token: '' });
+  const [statusResult, setStatusResult] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState('');
+  const [statusOrigin, setStatusOrigin] = useState('orders');
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const [placing, setPlacing] = useState(false);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const paymentExpiredForRef = useRef(null);
+  const paymentFlowRef = useRef(0);
+  const statusRequestRef = useRef(0);
+  const resetEpochRef = useRef(0);
   const [selectedTable, setSelectedTable] = useState(() => { const value = safeParse(STORAGE.table, null); return Number.isInteger(value) && value > 0 && value < 100 ? value : null; });
   const [pendingTable, setPendingTable] = useState(null);
   const [modal, setModal] = useState(null);
@@ -345,38 +522,40 @@ function App() {
   const [orderTab, setOrderTab] = useState('active');
   const [profileDraft, setProfileDraft] = useState('');
   const scrollRef = useRef(null);
-  const pageRef = useRef('home');
-  const pageStackRef = useRef(['home']);
+  const pageRef = useRef(page);
+  const pageStackRef = useRef(page === 'home' ? ['home'] : ['home', page]);
   const modalRef = useRef(null);
   const toastTimer = useRef(null);
-  const syncedOrdersRef = useRef(new Map());
-  const initialOrdersRef = useRef(orders);
+  const checkoutKeyRef = useRef(null);
+  const placingRef = useRef(false);
 
   const cartLines = useMemo(() => Object.entries(cart).flatMap(([id, line]) => {
     const item = getItem(id);
     if (!item) return [];
     const qty = typeof line === 'number' ? line : Number(line?.qty || 0);
-    if (!qty) return [];
-    return [{ item, qty, note: typeof line?.note === 'string' ? line.note : '' }];
+    if (!Number.isFinite(qty) || qty < 1) return [];
+    return [{ item, qty: Math.min(MAX_LINE_QTY, Math.floor(qty)), note: typeof line?.note === 'string' ? line.note : '' }];
   }), [cart, catalogVersion]);
   const cartCount = useMemo(() => cartLines.reduce((total, line) => total + line.qty, 0), [cartLines]);
   const cartTotal = useMemo(() => cartLines.reduce((total, line) => total + line.item.price * line.qty, 0), [cartLines]);
   const cartStallIds = useMemo(() => [...new Set(cartLines.map((line) => line.item.stall))], [cartLines]);
-  const currentOrder = orders.find((order) => order.id === activeOrderId) || orders[0] || null;
-  const detailOrder = orders.find((order) => order.id === activeOrderId) || currentOrder;
-  const activeTab = page === 'profile' ? '' : ['menu', 'stall', 'favorites'].includes(page) ? 'menu' : ['orders', 'orderDetail', 'rating'].includes(page) ? 'orders' : ['cart', 'checkout', 'payment'].includes(page) ? 'cart' : page === 'search' ? 'menu' : 'home';
+  const cartSignature = useMemo(() => cartSignatureOf(cart), [cart, catalogVersion]);
+  const favoriteItems = useMemo(() => menuItems.filter((item) => favorites.includes(item.id)), [favorites, catalogVersion]);
+  const stallRatings = useMemo(() => {
+    const totals = new Map();
+    for (const rating of ratings) {
+      const entry = totals.get(rating.stallId) || { sum: 0, count: 0 };
+      entry.sum += Number(rating.stars) || 0;
+      entry.count += 1;
+      totals.set(rating.stallId, entry);
+    }
+    return totals;
+  }, [ratings]);
+  const detailOrder = orders.find((order) => order.id === activeOrderId) || null;
+  const activeTab = page === 'profile' ? '' : ['menu', 'stall', 'favorites'].includes(page) ? 'menu' : ['orders', 'orderDetail', 'orderStatus', 'rating'].includes(page) ? 'orders' : ['cart', 'checkout', 'payment'].includes(page) ? 'cart' : page === 'search' ? 'menu' : 'home';
 
   useEffect(() => safeStore(STORAGE.cart, cart), [cart]);
   useEffect(() => safeStore(STORAGE.orders, orders), [orders]);
-
-  useEffect(() => {
-    for (const order of orders) {
-      const serialized = JSON.stringify(order);
-      if (syncedOrdersRef.current.get(order.id) === serialized) continue;
-      syncedOrdersRef.current.set(order.id, serialized);
-      saveOrder(order).catch(() => { /* Offline: data tetap tersimpan di perangkat. */ });
-    }
-  }, [orders]);
 
   useEffect(() => {
     let active = true;
@@ -389,27 +568,42 @@ function App() {
 
   useEffect(() => {
     let active = true;
+    let unsubscribe = () => {};
+    let refreshTimer = null;
     const refreshOrders = async () => {
+      if (!active) return;
+      const epoch = resetEpochRef.current;
       try {
         const remoteOrders = await fetchOrders();
-        if (!active) return;
-        for (const order of remoteOrders) syncedOrdersRef.current.set(order.id, JSON.stringify(order));
-        setOrders(remoteOrders);
+        if (!active || epoch !== resetEpochRef.current) return;
+        setOrders((previous) => mergeRemoteOrders(remoteOrders, previous));
       } catch { /* Offline: daftar lokal tetap dipakai. */ }
     };
-    (async () => {
-      for (const order of initialOrdersRef.current) {
-        try {
-          await saveOrder(order);
-          syncedOrdersRef.current.set(order.id, JSON.stringify(order));
-        } catch { /* Offline: coba lagi lewat efek sinkronisasi. */ }
-      }
+    // Banyak event realtime dalam waktu singkat cukup memicu satu fetch.
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        refreshOrders();
+      }, 400);
+    };
+    const start = async () => {
+      if (!online) return;
+      await ensureSession().catch(() => { /* Sesi dibuat saat operasi berikutnya. */ });
+      if (!active) return;
       await refreshOrders();
-    })();
-    let unsubscribe = () => {};
-    try { unsubscribe = subscribeOrders(() => { refreshOrders(); }); } catch { /* Realtime tidak tersedia. */ }
-    return () => { active = false; unsubscribe(); };
-  }, []);
+      if (!active) return;
+      try { unsubscribe = subscribeOrders(scheduleRefresh); } catch { /* Realtime tidak tersedia. */ }
+      if (!active) unsubscribe();
+    };
+    start();
+    return () => {
+      active = false;
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, [sessionEpoch, online]);
   useEffect(() => safeStore(STORAGE.favorites, favorites), [favorites]);
   useEffect(() => safeStore(STORAGE.ratings, ratings), [ratings]);
   useEffect(() => safeStore(STORAGE.profile, profileName), [profileName]);
@@ -419,7 +613,7 @@ function App() {
   useEffect(() => {
     try {
       const state = window.history.state || {};
-      window.history.replaceState({ ...state, sukantinPage: 'home' }, '', window.location.href);
+      window.history.replaceState({ ...state, sukantinPage: pageRef.current }, '', window.location.href);
     } catch { /* Navigation stays usable if the browser restricts history state. */ }
     const onPopState = (event) => {
       if (modalRef.current) {
@@ -544,29 +738,48 @@ function App() {
   useEffect(() => {
     if (page !== 'payment' || !midtransPayment) return undefined;
     let stopped = false;
+    let busy = false;
     const poll = async () => {
+      if (busy) return;
+      busy = true;
       try {
         const payment = await fetchPayment(midtransPayment.orderId);
         if (stopped || !payment) return;
         if (payment.status === 'PAID') {
           stopped = true;
+          paymentFlowRef.current += 1;
           setOrders((previous) => previous.map((order) => order.id === midtransPayment.orderId ? { ...order, paymentStatus: 'LUNAS' } : order));
           setPaymentExpiresAt(null);
+          setPaymentOrders([]);
+          setPaymentTotal(0);
           setMidtransPayment(null);
           navigate('orderDetail');
-          openModal('paymentSuccess', { orderId: midtransPayment.orderId });
+          openModal('paymentSuccess', { orderId: midtransPayment.orderId, orderCode: midtransPayment.orderCode });
         } else if (payment.status === 'FAILED') {
           stopped = true;
+          paymentFlowRef.current += 1;
           setPaymentExpiresAt(null);
           setMidtransPayment(null);
           openModal('paymentFail');
+        } else if (payment.status === 'REFUNDED') {
+          stopped = true;
+          paymentFlowRef.current += 1;
+          setOrders((previous) => previous.map((order) => order.id === midtransPayment.orderId ? { ...order, paymentStatus: 'DIKEMBALIKAN' } : order));
+          setPaymentExpiresAt(null);
+          setPaymentOrders([]);
+          setPaymentTotal(0);
+          setMidtransPayment(null);
+          navigate('orders');
+          notify('Pembayaran dikembalikan oleh penyedia.');
         }
-      } catch { /* Coba lagi di putaran berikutnya. */ }
+      } catch { /* Coba lagi di putaran berikutnya. */ } finally {
+        busy = false;
+      }
     };
     poll();
     const timer = window.setInterval(poll, 3000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [page, midtransPayment, navigate, openModal]);
+  }, [page, midtransPayment, navigate, openModal, notify]);
 
   const openSearch = (initial = '') => {
     setReturnPage(page === 'search' ? returnPage : page);
@@ -588,6 +801,78 @@ function App() {
     navigate('orderDetail');
   };
 
+  const loadOrderStatus = async (code, token) => {
+    const cleanCode = String(code || '').trim();
+    const cleanToken = String(token || '').trim();
+    if (!cleanCode || !cleanToken) {
+      setStatusResult(null);
+      setStatusError('Kode pesanan dan token dari struk diperlukan.');
+      return;
+    }
+    const request = ++statusRequestRef.current;
+    setStatusLoading(true);
+    setStatusError('');
+    setStatusResult(null);
+    try {
+      const result = await getOrderStatus(cleanCode, cleanToken);
+      if (statusRequestRef.current !== request) return;
+      setStatusResult(result || null);
+      if (!result) setStatusError('Pesanan tidak ditemukan. Periksa kode dan token dari struk.');
+    } catch {
+      if (statusRequestRef.current !== request) return;
+      setStatusResult(null);
+      setStatusError('Gagal memuat status. Periksa koneksi lalu coba lagi.');
+    } finally {
+      if (statusRequestRef.current === request) setStatusLoading(false);
+    }
+  };
+
+  const updateStatusLookup = (field, value) => {
+    // Hasil request lama tidak boleh menimpa input yang sedang diedit.
+    statusRequestRef.current += 1;
+    setStatusLoading(false);
+    setStatusLookup((previous) => ({ ...previous, [field]: value }));
+    setStatusResult(null);
+    setStatusError('');
+  };
+
+  const openStatusCheck = (order = null) => {
+    const receipt = order ? getReceipt(order.id) : null;
+    const code = order?.orderCode || receipt?.code || '';
+    const token = receipt?.token || '';
+    setStatusOrigin(order ? 'orderDetail' : 'orders');
+    setStatusLookup({ code, token });
+    setStatusResult(null);
+    setStatusError('');
+    navigate('orderStatus');
+    if (code && token) loadOrderStatus(code, token);
+    else if (order) setStatusError('Token pesanan tidak tersimpan di perangkat ini. Masukkan token dari struk.');
+  };
+
+  useEffect(() => {
+    if (initialStatus?.code) loadOrderStatus(initialStatus.code, initialStatus.token);
+    // Hanya sekali saat aplikasi dibuka dari tautan struk.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const hasQuery = url.searchParams.has('order') || url.searchParams.has('token');
+      const hasLookup = Boolean(statusLookup.code && statusLookup.token);
+      // Tautan struk hanya ditulis bila kode dan token lengkap; token tidak pernah berdiri sendiri.
+      if (page === 'orderStatus' && hasLookup) {
+        url.searchParams.set('order', statusLookup.code);
+        url.searchParams.set('token', statusLookup.token);
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } else if (hasQuery) {
+        url.searchParams.delete('order');
+        url.searchParams.delete('token');
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch { /* URL tetap bisa dipakai walau history dibatasi. */ }
+  }, [page, statusLookup]);
+
   const openItemDetails = (item) => {
     const oldLine = cart[item.id];
     setDetailQty(1);
@@ -600,22 +885,32 @@ function App() {
       notify('Menu ini sedang habis.');
       return;
     }
+    const current = cart[item.id];
+    const oldQty = current ? (typeof current === 'number' ? current : current.qty) : 0;
+    if (oldQty >= MAX_LINE_QTY) {
+      notify(`Maksimal ${MAX_LINE_QTY} porsi per menu.`);
+      return;
+    }
+    const added = Math.min(Math.max(1, quantity), MAX_LINE_QTY - oldQty);
     setCart((previous) => {
-      const current = previous[item.id];
-      const oldQty = current ? (typeof current === 'number' ? current : current.qty) : 0;
-      const oldNote = current && typeof current !== 'number' ? current.note || '' : '';
-      return { ...previous, [item.id]: { qty: oldQty + quantity, note: note === null ? oldNote : note } };
+      const line = previous[item.id];
+      const qty = line ? (typeof line === 'number' ? line : line.qty) : 0;
+      const oldNote = line && typeof line !== 'number' ? line.note || '' : '';
+      return { ...previous, [item.id]: { qty: Math.min(MAX_LINE_QTY, qty + added), note: note === null ? oldNote : note } };
     });
     notify(`${item.name} ditambahkan ke keranjang`);
   };
 
   const setLineQty = (id, quantity) => {
+    const raw = Math.floor(Number(quantity) || 0);
+    const nextQty = Math.min(MAX_LINE_QTY, raw);
+    if (raw > MAX_LINE_QTY) notify(`Maksimal ${MAX_LINE_QTY} porsi per menu.`);
     setCart((previous) => {
       const next = { ...previous };
-      if (quantity <= 0) delete next[id];
+      if (nextQty <= 0) delete next[id];
       else {
         const old = previous[id];
-        next[id] = { qty: quantity, note: typeof old === 'number' ? '' : old?.note || '' };
+        next[id] = { qty: nextQty, note: typeof old === 'number' ? '' : old?.note || '' };
       }
       return next;
     });
@@ -628,87 +923,192 @@ function App() {
   };
 
   const getRatingForStall = (stallId) => {
-    const userRatings = ratings.filter((rating) => rating.stallId === stallId);
-    if (userRatings.length) return (userRatings.reduce((sum, rating) => sum + rating.stars, 0) / userRatings.length).toFixed(1);
+    const userRatings = stallRatings.get(stallId);
+    if (userRatings?.count) return (userRatings.sum / userRatings.count).toFixed(1);
     const base = getStall(stallId)?.rating;
     return base ? base.toFixed(1) : null;
   };
 
-  const getOrderLines = (order) => (order?.lines || []).map((line) => ({ ...line, item: getItem(line.itemId) })).filter((line) => line.item);
-  const getOrderStallIds = (order) => order?.stallIds || [...new Set(getOrderLines(order).map((line) => line.item.stall))];
+  // Baris pesanan memakai data dari server (nama/harga saat dipesan); katalog hanya fallback.
+  const getOrderLines = (order) => (Array.isArray(order?.lines) ? order.lines : []).flatMap((line) => {
+    const itemId = line?.itemId || line?.menu_id || line?.item_id || line?.id;
+    const catalogItem = itemId ? getItem(itemId) : null;
+    const name = (typeof line?.name === 'string' && line.name) || catalogItem?.name;
+    if (!name) return [];
+    const stallId = line?.stallId || line?.stall_id || catalogItem?.stall || null;
+    const price = Number(line?.price ?? catalogItem?.price);
+    const item = {
+      ...(catalogItem || {}),
+      id: itemId || catalogItem?.id || 'item',
+      name,
+      stall: stallId,
+      price: Number.isFinite(price) ? price : 0,
+      emoji: catalogItem?.emoji || '🍽️',
+    };
+    return [{ ...line, itemId, stallId, item }];
+  });
+  const getOrderStallIds = (order) => (Array.isArray(order?.stallIds) && order.stallIds.length
+    ? order.stallIds
+    : [...new Set(getOrderLines(order).map((line) => line.stallId || line.item.stall).filter(Boolean))]);
+  const getStatusInfo = (order) => {
+    const meta = orderStatusMeta[order.status] || orderStatusMeta.DITERIMA;
+    if (order.status === 'MENUNGGU_PERSETUJUAN' && !order.cancellationReason) {
+      return { ...meta, label: 'Menunggu konfirmasi', detail: 'Pesanan sudah dikirim ke kantin dan menunggu konfirmasi.' };
+    }
+    return meta;
+  };
   const setOrder = (orderId, change) => setOrders((previous) => previous.map((order) => order.id === orderId ? { ...order, ...change } : order));
 
-  const createOrder = (method, paid, forcedId = null) => {
-    if (!cartLines.length) return null;
-    const id = forcedId || `SK-${Date.now().toString().slice(-7)}`;
-    const createdAt = Date.now();
-    const order = {
-      id,
-      lines: cartLines.map(({ item, qty, note }) => ({ itemId: item.id, qty, note })),
-      stallIds: cartStallIds,
-      status: 'DITERIMA',
-      paymentMethod: method,
-      paymentStatus: paid ? 'LUNAS' : 'BELUM_LUNAS',
-      cashPayments: method === 'TUNAI' ? Object.fromEntries(cartStallIds.map((stallId) => [stallId, false])) : {},
-      table: selectedTable,
-      total: cartTotal,
-      createdAt,
-      history: [{ status: 'DITERIMA', at: createdAt }],
-    };
-    setOrders((previous) => [order, ...previous]);
-    setCart({});
-    setActiveOrderId(id);
-    return order;
+  // Kunci idempoten melekat pada isi keranjang: retry memakai kunci yang sama,
+  // keranjang baru (isi berubah) memakai kunci baru.
+  const newCheckoutKey = () => {
+    if (!checkoutKeyRef.current) checkoutKeyRef.current = readStoredCheckoutKey();
+    if (checkoutKeyRef.current?.signature !== cartSignature) {
+      checkoutKeyRef.current = {
+        signature: cartSignature,
+        key: window.crypto?.randomUUID?.() || `SK-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      };
+      storeCheckoutKey(checkoutKeyRef.current);
+    }
+    return checkoutKeyRef.current.key;
+  };
+
+  const buildLocalOrders = (result, method) => {
+    const now = Date.now();
+    return (Array.isArray(result?.orders) ? result.orders : []).flatMap((entry) => {
+      if (!entry?.id) return [];
+      const stallId = entry.stall_id;
+      // Retry idempoten bisa mengembalikan order lama; data server yang sudah ada menang.
+      const existing = orders.find((order) => order.id === entry.id);
+      return [{
+        id: entry.id,
+        orderCode: entry.order_code || existing?.orderCode || null,
+        groupId: result.group_id || existing?.groupId || null,
+        stallId: stallId || existing?.stallId || null,
+        stallIds: stallId ? [stallId] : existing?.stallIds || [],
+        lines: cartLines.filter((line) => line.item.stall === stallId).map(({ item, qty, note }) => ({ itemId: item.id, qty, note })),
+        status: existing?.status || 'MENUNGGU_PERSETUJUAN',
+        paymentMethod: existing?.paymentMethod || method,
+        paymentStatus: existing?.paymentStatus || 'BELUM_LUNAS',
+        cashPayments: existing?.cashPayments || (method === 'TUNAI' && stallId ? { [stallId]: false } : {}),
+        table: existing?.table ?? selectedTable,
+        total: Number(entry.total ?? existing?.total ?? 0),
+        createdAt: existing?.createdAt || now,
+        history: Array.isArray(existing?.history) && existing.history.length ? existing.history : [{ status: 'MENUNGGU_PERSETUJUAN', at: now }],
+        note: existing?.note ?? null,
+        pendingSync: !existing,
+      }];
+    });
+  };
+
+  const placeOrders = async (method) => {
+    if (!cartLines.length || placingRef.current) return null;
+    placingRef.current = true;
+    setPlacing(true);
+    const resetEpoch = resetEpochRef.current;
+    try {
+      const result = await createOrders({
+        lines: cartLines,
+        tableNumber: selectedTable,
+        paymentMethod: method,
+        idempotencyKey: newCheckoutKey(),
+      });
+      // Data demo direset saat request berjalan: jangan hidupkan lagi pesanan lama.
+      if (resetEpochRef.current !== resetEpoch) return null;
+      const created = buildLocalOrders(result, method);
+      if (!created.length) throw new Error('Pesanan tidak terbentuk.');
+      checkoutKeyRef.current = null;
+      storeCheckoutKey(null);
+      setOrders((previous) => {
+        // Jangan menimpa baris server yang mungkin sudah masuk lewat realtime.
+        const existing = new Set(previous.map((order) => order.id));
+        return [...created.filter((order) => !existing.has(order.id)), ...previous];
+      });
+      setActiveOrderId(created[0].id);
+      return created;
+    } catch (error) {
+      notify(orderErrorMessage(error));
+      return null;
+    } finally {
+      placingRef.current = false;
+      setPlacing(false);
+    }
   };
 
   const proceedToPayment = async () => {
     if (!cartLines.length) return;
-    const draftId = `SK-${Date.now().toString().slice(-7)}`;
-    let gateway = null;
-    try {
-      gateway = await startMidtransPayment({ orderId: draftId, grossAmount: cartTotal, method: paymentMethod, customerName: profileName.trim() || undefined });
-    } catch { gateway = null; }
-    if (gateway?.configured && gateway.redirect_url) {
-      const order = createOrder(paymentMethod, false, draftId);
-      if (!order) return;
-      setMidtransPayment({ orderId: order.id, redirectUrl: gateway.redirect_url });
-      paymentExpiredForRef.current = null;
-      setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
-      setPaymentSeconds(600);
-      setModal(null);
-      navigate('payment');
-      return;
-    }
-    const expiresAt = Date.now() + 10 * 60 * 1000;
-    paymentExpiredForRef.current = null;
+    const method = paymentMethod;
+    const created = await placeOrders(method);
+    if (!created) return;
+    const flow = ++paymentFlowRef.current;
+    setPaymentOrders(created.map((order) => order.id));
+    setPaymentTotal(created.reduce((sum, order) => sum + order.total, 0));
     setMidtransPayment(null);
-    setPaymentExpiresAt(expiresAt);
+    paymentExpiredForRef.current = null;
+    setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
     setPaymentSeconds(600);
     setModal(null);
     navigate('payment');
+    // Jangan hapus keranjang baru bila isinya berubah saat request berjalan.
+    setCart((previous) => (cartSignatureOf(previous) === cartSignature ? {} : previous));
+    if (created.length !== 1) return;
+    const order = created[0];
+    try {
+      // Halaman pembayaran manual langsung tampil; tautan Midtrans menyusul tanpa menahan navigasi.
+      const gateway = await startMidtransPayment({ orderId: order.id, method, customerName: profileName.trim() || undefined });
+      if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
+      if (gateway?.configured && gateway.redirect_url) {
+        setMidtransPayment({ orderId: order.id, orderCode: order.orderCode, redirectUrl: gateway.redirect_url });
+      }
+    } catch { /* Halaman pembayaran manual tetap tersedia. */ }
   };
 
   const completeDigitalPayment = () => {
-    const order = createOrder(paymentMethod, true);
-    if (!order) return;
-    setMidtransPayment(null);
-    setPaymentExpiresAt(null);
-    navigate('orderDetail');
-    openModal('paymentSuccess', { orderId: order.id });
-  };
-
-  const startCashOrder = () => {
-    const order = createOrder('TUNAI', false);
-    if (!order) return;
-    navigate('orderDetail');
-    openModal('cashCreated', { orderId: order.id });
-  };
-
-  const cancelDigitalPayment = () => {
+    if (!paymentOrders.length) return;
+    paymentFlowRef.current += 1;
+    const firstId = paymentOrders[0];
+    const first = orders.find((order) => order.id === firstId);
+    setOrders((previous) => previous.map((order) => paymentOrders.includes(order.id) ? { ...order, paymentStatus: 'LUNAS' } : order));
     setMidtransPayment(null);
     setPaymentExpiresAt(null);
     setPaymentSeconds(600);
-    navigate('checkout');
+    setPaymentOrders([]);
+    setPaymentTotal(0);
+    navigate('orderDetail');
+    openModal('paymentSuccess', { orderId: firstId, orderCode: first?.orderCode });
+  };
+
+  const startCashOrder = async () => {
+    const created = await placeOrders('TUNAI');
+    if (!created) return;
+    navigate('orderDetail');
+    setCart((previous) => (cartSignatureOf(previous) === cartSignature ? {} : previous));
+    openModal('cashCreated', { orderId: created[0].id, orderCode: created[0].orderCode });
+  };
+
+  const cancelDigitalPayment = () => {
+    paymentFlowRef.current += 1;
+    paymentExpiredForRef.current = null;
+    setMidtransPayment(null);
+    setPaymentExpiresAt(null);
+    setPaymentSeconds(600);
+    setPaymentOrders([]);
+    setPaymentTotal(0);
+    navigate('orders');
+    notify('Pesanan tetap tersimpan. Pembayaran bisa dilanjutkan nanti.');
+  };
+
+  const leavePayment = () => {
+    paymentFlowRef.current += 1;
+    paymentExpiredForRef.current = null;
+    setMidtransPayment(null);
+    setPaymentExpiresAt(null);
+    setPaymentSeconds(600);
+    setPaymentOrders([]);
+    setPaymentTotal(0);
+    modalRef.current = null;
+    setModal(null);
+    navigate('orders');
   };
 
   const updateOrderStatus = (order, nextStatus) => {
@@ -749,7 +1149,7 @@ function App() {
       history: [...(order.history || []), { status: 'MENUNGGU_PERSETUJUAN', at: now }],
     });
     closeModal();
-    notify('Permintaan pembatalan dikirim ke kantin.');
+    notify('Permintaan pembatalan dicatat di perangkat (mode demo).');
   };
 
   const resolveCancellation = (order, accepted) => {
@@ -761,14 +1161,7 @@ function App() {
       paymentStatus: accepted && ['LUNAS', 'BELUM_LUNAS'].includes(order.paymentStatus) ? 'DIKEMBALIKAN' : order.paymentStatus,
       history: [...previousHistory, { status: nextStatus, at: now }],
     });
-    openModal(accepted ? 'cancelApproved' : 'cancelRejected', { orderId: order.id });
-  };
-
-  const confirmCashPayment = (order, stallId) => {
-    const nextPayments = { ...(order.cashPayments || {}), [stallId]: true };
-    const allPaid = getOrderStallIds(order).every((id) => nextPayments[id]);
-    setOrder(order.id, { cashPayments: nextPayments, paymentStatus: allPaid ? 'LUNAS' : 'BELUM_LUNAS' });
-    notify(allPaid ? 'Pembayaran tunai semua kantin lunas.' : `Pembayaran Kantin ${stallId} ditandai lunas.`);
+    openModal(accepted ? 'cancelApproved' : 'cancelRejected', { orderId: order.id, orderCode: order.orderCode });
   };
 
   const saveRating = () => {
@@ -799,7 +1192,17 @@ function App() {
   };
 
   const shareOrder = async (order) => {
-    const text = `Pesanan ${order.id} · ${money(order.total)}`;
+    const receipt = getReceipt(order.id);
+    let statusUrl = '';
+    if (receipt?.code && receipt?.token) {
+      try {
+        const url = new URL(shareBaseUrl());
+        url.searchParams.set('order', receipt.code);
+        url.searchParams.set('token', receipt.token);
+        statusUrl = url.toString();
+      } catch { statusUrl = ''; }
+    }
+    const text = `Pesanan ${order.orderCode || order.id} · ${money(order.total)}${statusUrl ? `\nCek status: ${statusUrl}` : ''}`;
     try {
       if (navigator.share) {
         await navigator.share({ title: 'Pesanan SUKAntin', text });
@@ -809,6 +1212,19 @@ function App() {
       notify('Nomor pesanan disalin.');
     } catch (error) {
       if (error?.name !== 'AbortError') notify(text);
+    }
+  };
+
+  const openPaymentUrl = () => {
+    const raw = midtransPayment?.redirectUrl;
+    if (!raw) return;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== 'https:') throw new Error('Protokol tidak didukung');
+      // noopener/noreferrer mencegah halaman pembayaran mengakses window aplikasi.
+      window.open(url.href, '_blank', 'noopener,noreferrer');
+    } catch {
+      notify('Tautan pembayaran tidak valid.');
     }
   };
 
@@ -830,12 +1246,23 @@ function App() {
     setInstallPrompt(null);
   };
 
-  const clearLocalData = () => {
+  const clearLocalData = async () => {
+    resetEpochRef.current += 1;
+    paymentFlowRef.current += 1;
+    placingRef.current = false;
+    setPlacing(false);
     setCart({}); setOrders([]); setFavorites([]); setRatings([]); setSelectedTable(null); setActiveOrderId(null);
-    syncedOrdersRef.current.clear();
-    deleteAllOrders().catch(() => { /* Data lokal tetap direset walau offline. */ });
+    setPaymentOrders([]); setPaymentTotal(0); setMidtransPayment(null); setPaymentExpiresAt(null); setPaymentSeconds(600);
+    setStatusResult(null); setStatusError(''); setStatusLookup({ code: '', token: '' }); setStatusOrigin('orders');
+    setProfileDraft(''); setPaymentMethod('QRIS');
+    checkoutKeyRef.current = null;
+    storeCheckoutKey(null);
+    clearReceipts();
     try { Object.values(STORAGE).forEach((key) => window.localStorage.removeItem(key)); } catch { /* State reset still works when storage is unavailable. */ }
-    setProfileName(''); setNotificationsEnabled(true); setModal(null); navigate('home');
+    await resetSession();
+    // Picu ulang langganan realtime dengan identitas anonim yang baru.
+    setSessionEpoch((value) => value + 1);
+    setProfileName(''); setNotificationsEnabled(true); modalRef.current = null; setModal(null); navigate('home');
     notify('Data demo SUKAntin sudah direset.');
   };
 
@@ -864,7 +1291,6 @@ function App() {
     });
   }, [searchQuery, searchStall, catalogVersion]);
 
-  const favoriteItems = menuItems.filter((item) => favorites.includes(item.id));
   const pageBack = () => {
     if (page === 'stall') backTo(stallOrigin);
     else if (page === 'search' || page === 'scan') backTo(returnPage);
@@ -872,6 +1298,7 @@ function App() {
     else if (page === 'checkout') backTo('cart');
     else if (page === 'payment') openModal('cancelPayment');
     else if (page === 'orderDetail') backTo(orderOrigin);
+    else if (page === 'orderStatus') backTo(statusOrigin);
     else if (page === 'rating') backTo('orderDetail');
     else if (page === 'profile' || page === 'favorites') backTo('home');
     else backTo('home');
@@ -893,8 +1320,8 @@ function App() {
     return byStall.map(({ stallId, lines: stallLines }) => (
       <section className="order-stall-group" key={stallId}>
         <div className="order-stall-heading"><Store size={15} /><b>{getStall(stallId)?.name || `Kantin ${stallId}`}</b><span>{stallLines.reduce((n, line) => n + line.qty, 0)} item</span></div>
-        {stallLines.map((line) => (
-          <div className="order-line" key={line.item.id}>
+        {stallLines.map((line, index) => (
+          <div className="order-line" key={`${line.item.id}-${index}`}>
             <span className="order-line-emoji">{line.item.emoji}</span>
             <div className="order-line-title"><b>{line.qty}× {line.item.name}</b>{detailed && line.note && <small>Catatan: {line.note}</small>}</div>
             <strong>{money(line.item.price * line.qty)}</strong>
@@ -926,7 +1353,7 @@ function App() {
           <button type="button" onClick={() => navigate('favorites')}><span className="quick-icon blush"><Heart size={19} /></span><b>Favorit</b></button>
         </div>
         {activeOrder && <button className="active-order-banner" type="button" onClick={() => openOrder(activeOrder.id, 'home')}>
-          <span className="active-order-icon"><PackageCheck size={21} /></span><span className="active-order-copy"><small>PESANAN AKTIF · {activeOrder.id}</small><b>{orderStatusMeta[activeOrder.status]?.label || 'Pesanan berjalan'}</b></span><ChevronRight size={18} />
+          <span className="active-order-icon"><PackageCheck size={21} /></span><span className="active-order-copy"><small>PESANAN AKTIF · {activeOrder.orderCode || activeOrder.id}</small><b>{getStatusInfo(activeOrder).label || 'Pesanan berjalan'}</b></span><ChevronRight size={18} />
         </button>}
         <section className="home-section">
           <SectionHeading title="Pilih kantin" subtitle="Empat tempat, banyak rasa." action="Lihat semua" onAction={() => navigate('menu')} />
@@ -936,7 +1363,7 @@ function App() {
           <SectionHeading title="Sering dipesan" subtitle="Pilihan favorit anak kampus." action="Lihat menu" onAction={() => { setStallFilter('all'); navigate('menu'); }} />
           <div className="popular-list">{popularItems.map((item) => renderMenuCard(item, true))}</div>
         </section>
-        <div className="home-footnote"><ShieldCheck size={14} /><span>Pesanan dan keranjang tersimpan aman di perangkatmu.</span></div>
+        <div className="home-footnote"><ShieldCheck size={14} /><span>Keranjang tersimpan di perangkatmu; pesanan tersinkron ke kantin.</span></div>
       </div>
     );
   };
@@ -978,7 +1405,10 @@ function App() {
   );
 
   const renderCartPage = () => {
-    const grouped = cartStallIds.map((stallId) => ({ stall: getStall(stallId), lines: cartLines.filter((line) => line.item.stall === stallId) }));
+    const grouped = cartStallIds.map((stallId) => ({
+      stall: getStall(stallId) || { id: stallId, name: `Kantin ${stallId}`, category: '', color: undefined },
+      lines: cartLines.filter((line) => line.item.stall === stallId),
+    }));
     return (
       <div className="standard-page cart-page">
         <PageHeader title="Keranjangmu" onBack={pageBack} right={cartCount > 0 ? <button className="header-text-action" type="button" onClick={() => openModal('clearCart')}>Kosongkan</button> : null} />
@@ -990,7 +1420,7 @@ function App() {
               {lines.map(({ item, qty, note }) => (
                 <div className="cart-line" key={item.id}>
                   <FoodImage src={item.image} emoji={item.emoji} alt={item.name} className="cart-line-image" />
-                  <div className="cart-line-info"><b>{item.name}</b><span>{money(item.price)}</span><button className="note-link" type="button" onClick={() => { setActiveOrderId(null); setEditingNote(note); openModal('editNote', { item }); }}>{note || '+ Tambah catatan'}</button></div>
+                  <div className="cart-line-info"><b>{item.name}</b><span>{money(item.price)}</span><button className="note-link" type="button" onClick={() => { setEditingNote(note); openModal('editNote', { item }); }}>{note || '+ Tambah catatan'}</button></div>
                   <div className="stepper"><button type="button" onClick={() => setLineQty(item.id, qty - 1)} aria-label={`Kurangi ${item.name}`}><Minus size={14} /></button><span>{qty}</span><button type="button" onClick={() => setLineQty(item.id, qty + 1)} aria-label={`Tambah ${item.name}`}><Plus size={14} /></button></div>
                 </div>
               ))}
@@ -1020,24 +1450,34 @@ function App() {
         </div>
         {paymentMethod === 'TUNAI' && <div className="cash-info"><Banknote size={18} /><span>Tagihan tunai dicatat per kantin. Kamu bisa menandai lunas setelah membayar di kasir.</span></div>}
         <div className="checkout-bottom-total"><span>Total yang dibayar</span><strong>{money(cartTotal)}</strong></div>
-        <button className="button button-primary button-full checkout-button" type="button" onClick={paymentMethod === 'TUNAI' ? startCashOrder : proceedToPayment}>{paymentMethod === 'TUNAI' ? 'Buat pesanan & bayar tunai' : 'Lanjutkan pembayaran'}<ArrowRight size={17} /></button>
+        <button className="button button-primary button-full checkout-button" type="button" disabled={placing} aria-busy={placing} onClick={paymentMethod === 'TUNAI' ? startCashOrder : proceedToPayment}>{placing ? 'Memproses pesanan...' : paymentMethod === 'TUNAI' ? 'Buat pesanan & bayar tunai' : 'Lanjutkan pembayaran'}<ArrowRight size={17} /></button>
         <p className="secure-note"><ShieldCheck size={14} /> Transaksi demo aman. Pembayaran tidak ditagihkan sungguhan.</p>
       </>}
     </div>
   );
 
-  const renderPaymentPage = () => (
-    <div className="standard-page payment-page">
+  const renderPaymentPage = () => {
+    if (!paymentOrders.length && !midtransPayment) {
+      return (
+        <div className="standard-page">
+          <PageHeader title="Pembayaran" onBack={pageBack} />
+          <div className="empty-state"><div className="empty-icon"><ReceiptText size={24} /></div><h2>Tidak ada pembayaran aktif</h2><p>Buka pesananmu untuk melanjutkan pembayaran.</p><button className="button button-primary" type="button" onClick={() => navigate('orders')}>Lihat pesanan</button></div>
+        </div>
+      );
+    }
+    return (
+      <div className="standard-page payment-page">
       <PageHeader title={paymentMethod === 'QRIS' ? 'Pembayaran QRIS' : 'Transfer Virtual Account'} onBack={pageBack} right={<span className="secure-mini"><ShieldCheck size={14} /> Aman</span>} />
-      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(cartTotal)}</strong><small>{midtransPayment ? `Pesanan ${midtransPayment.orderId} menunggu pembayaran.` : 'Nomor pesanan akan dibuat setelah pembayaran terkonfirmasi.'}</small></div>
-      <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>
-      {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={() => window.open(midtransPayment.redirectUrl, '_blank')}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
+      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(paymentTotal)}</strong><small>{midtransPayment ? `Pesanan ${midtransPayment.orderCode || midtransPayment.orderId} menunggu pembayaran.` : 'Pesanan sudah dibuat. Selesaikan pembayaran sebelum waktu habis.'}</small></div>
+      {paymentExpiresAt && <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>}
+      {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={openPaymentUrl}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
       {!midtransPayment && <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>}
       {!midtransPayment && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
       {!midtransPayment && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
       <p className="secure-note"><ShieldCheck size={14} /> Pembayaran simulasi. Tidak ada uang yang ditagihkan.</p></>}
-    </div>
-  );
+      </div>
+    );
+  };
 
   const renderOrdersPage = () => {
     const activeOrders = orders.filter((order) => !['SELESAI', 'DIBATALKAN'].includes(order.status));
@@ -1047,13 +1487,14 @@ function App() {
       <div className="standard-page orders-page">
         <PageHeader title="Pesanan saya" back={false} right={<button className="header-icon" type="button" onClick={() => openModal('notifications')} aria-label="Notifikasi"><BellRing size={18} /></button>} />
         <div className="orders-welcome"><div><span className="eyebrow">SEMUA TERCATAT</span><h2>Pesananmu</h2><p>Pantau pesanan dan lihat riwayatmu.</p></div><div className="orders-welcome-icon"><ReceiptText size={24} /></div></div>
-        <div className="segmented-tabs"><button type="button" className={orderTab === 'active' ? 'selected' : ''} onClick={() => setOrderTab('active')}>Aktif <span>{activeOrders.length}</span></button><button type="button" className={orderTab === 'history' ? 'selected' : ''} onClick={() => setOrderTab('history')}>Riwayat <span>{historyOrders.length}</span></button></div>
+        <div className="segmented-tabs"><button type="button" aria-pressed={orderTab === 'active'} className={orderTab === 'active' ? 'selected' : ''} onClick={() => setOrderTab('active')}>Aktif <span>{activeOrders.length}</span></button><button type="button" aria-pressed={orderTab === 'history'} className={orderTab === 'history' ? 'selected' : ''} onClick={() => setOrderTab('history')}>Riwayat <span>{historyOrders.length}</span></button></div>
+        <div style={{ padding: '0 18px 14px' }}><button className="button button-secondary button-full" type="button" onClick={() => openStatusCheck()}><ShieldCheck size={16} /> Cek status pakai kode pesanan</button></div>
         {shownOrders.length ? <div className="order-card-list">{shownOrders.map((order) => {
           const itemLines = getOrderLines(order);
-          const status = orderStatusMeta[order.status] || orderStatusMeta.DITERIMA;
+          const status = getStatusInfo(order);
           return <button className="order-card" type="button" key={order.id} onClick={() => openOrder(order.id, 'orders')}>
-            <div className="order-card-header"><span className="order-code"><span className="order-code-icon"><ReceiptText size={16} /></span><span><b>{order.id}</b><small>{shortDate(order.createdAt)}</small></span></span><span className={`status-badge tone-${status.tone}`}>{status.label}</span></div>
-            <div className="order-card-summary"><div className="order-thumb-stack">{itemLines.slice(0, 3).map((line) => <FoodImage key={line.item.id} src={line.item.image} emoji={line.item.emoji} alt={line.item.name} className="order-thumb" />)}</div><p>{itemLines.slice(0, 2).map((line) => line.item.name).join(', ')}{itemLines.length > 2 ? ` +${itemLines.length - 2} menu` : ''}</p></div>
+            <div className="order-card-header"><span className="order-code"><span className="order-code-icon"><ReceiptText size={16} /></span><span><b>{order.orderCode || order.id}</b><small>{shortDate(order.createdAt)}</small></span></span><span className={`status-badge tone-${status.tone}`}>{status.label}</span></div>
+            <div className="order-card-summary"><div className="order-thumb-stack">{itemLines.slice(0, 3).map((line, index) => <FoodImage key={`${line.item.id}-${index}`} src={line.item.image} emoji={line.item.emoji} alt={line.item.name} className="order-thumb" />)}</div><p>{itemLines.slice(0, 2).map((line) => line.item.name).join(', ')}{itemLines.length > 2 ? ` +${itemLines.length - 2} menu` : ''}</p></div>
             <div className="order-card-footer"><span>{getOrderStallIds(order).map((id) => `Kantin ${id}`).join(' · ')}</span><b>{money(order.total)}</b></div>
           </button>;
         })}</div> : <div className="empty-state orders-empty"><div className="empty-illustration receipt-empty"><ReceiptText size={34} /></div><h2>{orderTab === 'active' ? 'Belum ada pesanan aktif' : 'Riwayat masih kosong'}</h2><p>{orderTab === 'active' ? 'Pesanan yang kamu buat akan muncul di sini.' : 'Setelah pesanan selesai, riwayatnya tersimpan di sini.'}</p>{orderTab === 'active' && <button className="button button-primary" type="button" onClick={() => navigate('menu')}>Cari makanan <ArrowRight size={16} /></button>}</div>}
@@ -1061,21 +1502,63 @@ function App() {
     );
   };
 
+  const renderOrderStatusPage = () => {
+    const result = statusResult;
+    const status = result ? getStatusInfo(result) : null;
+    const lines = (Array.isArray(result?.lines) ? result.lines : []).map((line, index) => {
+      const itemId = line?.itemId || line?.menu_id || line?.item_id || line?.id;
+      const item = itemId ? getItem(itemId) : null;
+      const qty = Number(line?.qty);
+      return {
+        key: `${itemId || 'baris'}-${index}`,
+        name: (typeof line?.name === 'string' && line.name) || item?.name || 'Menu',
+        emoji: item?.emoji || '🍽️',
+        qty: Number.isFinite(qty) && qty > 0 ? qty : 1,
+        note: typeof line?.note === 'string' ? line.note : '',
+      };
+    });
+    const events = Array.isArray(result?.events) ? result.events : [];
+    return (
+      <div className="standard-page order-status-page">
+        <PageHeader title="Cek status pesanan" onBack={pageBack} />
+        <div className="page-intro"><p>Masukkan kode pesanan dan token dari struk. Tidak perlu akun.</p></div>
+        <form onSubmit={(event) => { event.preventDefault(); if (!statusLoading) loadOrderStatus(statusLookup.code, statusLookup.token); }}>
+          <label className="inline-search"><ReceiptText size={18} /><input aria-label="Kode pesanan" maxLength={64} placeholder="Kode pesanan, contoh SUKA-AB12C" autoCapitalize="characters" spellCheck={false} value={statusLookup.code} onChange={(event) => updateStatusLookup('code', event.target.value)} /></label>
+          <label className="inline-search"><ShieldCheck size={18} /><input aria-label="Token pesanan" maxLength={64} placeholder="Token dari struk" spellCheck={false} value={statusLookup.token} onChange={(event) => updateStatusLookup('token', event.target.value)} /></label>
+          <div style={{ padding: '0 20px' }}><button className="button button-primary button-full" type="submit" disabled={statusLoading} aria-busy={statusLoading}>{statusLoading ? 'Memuat...' : 'Cek status'}<Search size={16} /></button></div>
+        </form>
+        {statusError && <div className="inline-notice notice-warning" role="alert" style={{ margin: '14px 20px 0' }}><Info size={16} />{statusError}</div>}
+        {result && status && <>
+          <div className={`order-status-hero tone-${status.tone}`}><span className="status-hero-icon"><ReceiptText size={26} /></span><div><span className="eyebrow">{result.order_code || statusLookup.code}{result.created_at ? ` · ${shortDate(new Date(result.created_at).getTime())}` : ''}</span><h2>{status.label}</h2><p>{status.detail}</p></div></div>
+          <section className="detail-order-card">
+            <div className="detail-card-heading"><h2>Rincian pesanan</h2><span>{lines.reduce((sum, line) => sum + line.qty, 0)} item</span></div>
+            {lines.map((line) => <div className="order-line" key={line.key}><span className="order-line-emoji">{line.emoji}</span><div className="order-line-title"><b>{line.qty}× {line.name}</b>{line.note && <small>Catatan: {line.note}</small>}</div></div>)}
+            <div className="detail-total"><span>Total pembayaran</span><strong>{money(result.total)}</strong></div>
+            <div className="detail-payment-meta"><span>{result.payment_method === 'TRANSFER_VA' ? 'Transfer VA' : result.payment_method || 'Pembayaran'}</span><span className={`payment-state ${result.payment_status === 'LUNAS' ? 'paid' : result.payment_status === 'DIKEMBALIKAN' ? 'refunded' : 'unpaid'}`}>{paymentStatusLabel(result.payment_status)}</span></div>
+            {result.table_number ? <div className="detail-table"><MapPin size={15} /> Meja {result.table_number}</div> : null}
+            {result.note ? <p className="body-muted">Catatan: {result.note}</p> : null}
+          </section>
+          {events.length > 0 && <section className="detail-order-card"><div className="detail-card-heading"><h2>Riwayat status</h2><span>{events.length} pembaruan</span></div>{events.map((event, index) => <div className="order-line" key={event.id || index}><span className="order-line-emoji"><Clock3 size={16} /></span><div className="order-line-title"><b>{statusActionLabel(event.action)}</b><small>{[typeof event.note === 'string' ? event.note : '', event.created_at ? shortDate(new Date(event.created_at).getTime()) : ''].filter(Boolean).join(' · ')}</small></div></div>)}</section>}
+        </>}
+      </div>
+    );
+  };
+
   const renderOrderDetailPage = () => {
     const order = detailOrder;
     if (!order) return <div className="standard-page"><PageHeader title="Detail pesanan" onBack={pageBack} /><div className="empty-state"><h2>Pesanan tidak ditemukan</h2><button className="button button-secondary" type="button" onClick={() => navigate('orders')}>Kembali</button></div></div>;
-    const status = orderStatusMeta[order.status] || orderStatusMeta.DITERIMA;
+    const status = getStatusInfo(order);
     const stallIds = getOrderStallIds(order);
-    const cashPaidCount = stallIds.filter((id) => order.cashPayments?.[id]).length;
+    const cashPaidCount = stallIds.filter((id) => order.paymentStatus === 'LUNAS' || order.cashPayments?.[id]).length;
     const isCash = order.paymentMethod === 'TUNAI';
     const canCancel = order.status === 'DITERIMA';
     const nextStatus = order.status === 'DITERIMA' ? 'DIPROSES' : order.status === 'DIPROSES' ? 'SIAP' : null;
     const allRated = stallIds.every((id) => ratings.some((rating) => rating.orderId === order.id && rating.stallId === id));
     return (
       <div className="standard-page order-detail-page">
-        <PageHeader title="Detail pesanan" onBack={pageBack} right={<button className="header-icon" type="button" onClick={() => shareOrder(order)} aria-label="Bagikan pesanan"><ArrowRight size={17} /></button>} />
-        <div className={`order-status-hero tone-${status.tone}`}><span className="status-hero-icon">{order.status === 'SELESAI' ? <CheckCircle2 size={27} /> : order.status === 'SIAP' ? <PackageCheck size={27} /> : order.status === 'DIBATALKAN' ? <X size={26} /> : <CookingPot size={26} />}</span><div><span className="eyebrow">{order.id} · {shortDate(order.createdAt)}</span><h2>{status.label}</h2><p>{status.detail}</p></div></div>
-        {order.status === 'MENUNGGU_PERSETUJUAN' && <div className="cancellation-pending-card"><div className="pending-title"><TriangleAlert size={17} /><b>Permintaan pembatalan ditinjau</b></div><p>Alasan: {order.cancellationReason}</p><span className="demo-hint">Mode demo · pilih hasil dari pihak kantin</span><div className="pending-actions"><button className="button button-secondary" type="button" onClick={() => resolveCancellation(order, false)}>Tolak pembatalan</button><button className="button button-danger" type="button" onClick={() => resolveCancellation(order, true)}>Setujui</button></div></div>}
+        <PageHeader title="Detail pesanan" onBack={pageBack} right={<button className="header-icon" type="button" onClick={() => shareOrder(order)} aria-label="Bagikan pesanan"><Share2 size={17} /></button>} />
+        <div className={`order-status-hero tone-${status.tone}`}><span className="status-hero-icon">{order.status === 'SELESAI' ? <CheckCircle2 size={27} /> : order.status === 'SIAP' ? <PackageCheck size={27} /> : order.status === 'DIBATALKAN' ? <X size={26} /> : <CookingPot size={26} />}</span><div><span className="eyebrow">{order.orderCode || order.id} · {shortDate(order.createdAt)}</span><h2>{status.label}</h2><p>{status.detail}</p></div></div>
+        {order.status === 'MENUNGGU_PERSETUJUAN' && order.cancellationReason && <div className="cancellation-pending-card"><div className="pending-title"><TriangleAlert size={17} /><b>Permintaan pembatalan ditinjau</b></div><p>Alasan: {order.cancellationReason}</p><span className="demo-hint">Mode demo · pilih hasil dari pihak kantin</span><div className="pending-actions"><button className="button button-secondary" type="button" onClick={() => resolveCancellation(order, false)}>Tolak pembatalan</button><button className="button button-danger" type="button" onClick={() => resolveCancellation(order, true)}>Setujui</button></div></div>}
         {order.status !== 'DIBATALKAN' && <div className="status-timeline">{[
           { key: 'DITERIMA', title: 'Diterima', text: 'Pesanan masuk ke kantin' },
           { key: 'DIPROSES', title: 'Diproses', text: 'Sedang disiapkan' },
@@ -1088,11 +1571,15 @@ function App() {
           return <div className={`timeline-step ${done ? 'done' : ''} ${current ? 'current' : ''}`} key={step.key}><span className="timeline-dot">{done ? <Check size={12} /> : index + 1}</span><div><b>{step.title}</b><small>{step.text}</small></div>{index < 3 && <i className="timeline-connector" />}</div>;
         })}</div>}
         {order.status === 'DIBATALKAN' && <div className="cancelled-notice"><Info size={17} /><span>Pesanan dibatalkan.{order.paymentStatus === 'DIKEMBALIKAN' ? ' Pembayaran digital ditandai untuk pengembalian.' : ''}</span></div>}
-        {isCash && order.status !== 'DIBATALKAN' && <section className="cash-payment-list"><div className="cash-payment-heading"><div><h2>Pembayaran tunai</h2><p>{cashPaidCount} dari {stallIds.length} kantin lunas</p></div><span className={`cash-status ${order.paymentStatus === 'LUNAS' ? 'paid' : ''}`}>{order.paymentStatus === 'LUNAS' ? 'Lunas' : 'Belum lunas'}</span></div>{stallIds.map((stallId) => <div className="cash-payment-row" key={stallId}><span className="cash-store-icon" style={{ '--stall-color': getStall(stallId)?.color }}><Store size={16} /></span><div><b>{getStall(stallId)?.name}</b><small>{order.cashPayments?.[stallId] ? 'Sudah dibayar di kasir' : 'Belum dibayar'}</small></div>{order.cashPayments?.[stallId] ? <CheckCircle2 className="cash-check" size={19} /> : <button type="button" onClick={() => confirmCashPayment(order, stallId)}>Tandai lunas</button>}</div>)}</section>}
-        <section className="detail-order-card"><div className="detail-card-heading"><h2>Rincian pesanan</h2><span>{getOrderLines(order).reduce((sum, line) => sum + line.qty, 0)} item</span></div>{renderOrderSummary(order, true)}<div className="detail-total"><span>Total pembayaran</span><strong>{money(order.total)}</strong></div><div className="detail-payment-meta"><span>{order.paymentMethod === 'TRANSFER_VA' ? 'Transfer VA' : order.paymentMethod}</span><span className={`payment-state ${order.paymentStatus === 'LUNAS' ? 'paid' : order.paymentStatus === 'DIKEMBALIKAN' ? 'refunded' : 'unpaid'}`}>{order.paymentStatus === 'LUNAS' ? 'Lunas' : order.paymentStatus === 'DIKEMBALIKAN' ? 'Pengembalian' : 'Belum lunas'}</span></div>{order.table && <div className="detail-table"><MapPin size={15} /> Pengantaran ke Meja {order.table}</div>}</section>
+        {isCash && order.status !== 'DIBATALKAN' && <section className="cash-payment-list"><div className="cash-payment-heading"><div><h2>Pembayaran tunai</h2><p>{cashPaidCount} dari {stallIds.length} kantin lunas</p></div><span className={`cash-status ${order.paymentStatus === 'LUNAS' ? 'paid' : ''}`}>{order.paymentStatus === 'LUNAS' ? 'Lunas' : 'Belum lunas'}</span></div>{stallIds.map((stallId) => {
+          const paid = order.paymentStatus === 'LUNAS' || Boolean(order.cashPayments?.[stallId]);
+          return <div className="cash-payment-row" key={stallId}><span className="cash-store-icon" style={{ '--stall-color': getStall(stallId)?.color }}><Store size={16} /></span><div><b>{getStall(stallId)?.name}</b><small>{paid ? 'Sudah dibayar di kasir' : 'Belum dibayar · konfirmasi di kasir'}</small></div>{paid ? <CheckCircle2 className="cash-check" size={19} /> : null}</div>;
+        })}</section>}
+        <section className="detail-order-card"><div className="detail-card-heading"><h2>Rincian pesanan</h2><span>{getOrderLines(order).reduce((sum, line) => sum + line.qty, 0)} item</span></div>{renderOrderSummary(order, true)}<div className="detail-total"><span>Total pembayaran</span><strong>{money(order.total)}</strong></div><div className="detail-payment-meta"><span>Kode pesanan</span><b>{order.orderCode || order.id}</b></div><div className="detail-payment-meta"><span>{order.paymentMethod === 'TRANSFER_VA' ? 'Transfer VA' : order.paymentMethod}</span><span className={`payment-state ${order.paymentStatus === 'LUNAS' ? 'paid' : order.paymentStatus === 'DIKEMBALIKAN' ? 'refunded' : 'unpaid'}`}>{paymentStatusLabel(order.paymentStatus)}</span></div>{order.table && <div className="detail-table"><MapPin size={15} /> Pengantaran ke Meja {order.table}</div>}</section>
         {order.status !== 'SELESAI' && order.status !== 'DIBATALKAN' && order.status !== 'MENUNGGU_PERSETUJUAN' && <div className="order-demo-panel"><div><Sparkles size={15} /><b>Mode demo interaktif</b></div><p>Tekan untuk melihat perubahan status pesanan dari kantin.</p>{nextStatus ? <button className="button button-primary button-full" type="button" onClick={() => advanceOrder(order)}>Simulasikan: {orderStatusMeta[nextStatus].label} <ArrowRight size={16} /></button> : <button className="button button-primary button-full" type="button" onClick={() => markOrderCollected(order)}>Saya sudah mengambil pesanan <Check size={16} /></button>}</div>}
         {order.status === 'SELESAI' && <div className="rating-action-card"><span className="rating-action-icon"><Star size={19} /></span><div><b>{allRated ? 'Rating sudah dikirim' : 'Bagaimana pengalamanmu?'}</b><p>{allRated ? 'Terima kasih sudah memberi masukan.' : 'Bantu kantin jadi lebih baik dengan rating.'}</p></div>{!allRated && <button className="button button-secondary" type="button" onClick={() => openRatingFor(order, stallIds.find((id) => !ratings.some((rating) => rating.orderId === order.id && rating.stallId === id)))}>Beri rating</button>}</div>}
         {canCancel ? <button className="cancel-order-link" type="button" onClick={() => { setCancelReason('Salah menu / salah jumlah pesanan'); setCancelOtherText(''); openModal('cancelForm', { orderId: order.id }); }}>Ajukan pembatalan pesanan</button> : order.status !== 'DIBATALKAN' && order.status !== 'SELESAI' && order.status !== 'MENUNGGU_PERSETUJUAN' ? <button className="cancel-order-link" type="button" onClick={() => openModal('cancelNotAllowed')}>Pembatalan tidak tersedia setelah pesanan diproses</button> : null}
+        <button className="cancel-order-link" type="button" onClick={() => openStatusCheck(order)}>Lihat struk & cek status pesanan</button>
         <button className="button button-secondary button-full back-to-orders" type="button" onClick={() => navigate('orders')}>Kembali ke pesanan</button>
       </div>
     );
@@ -1102,7 +1589,7 @@ function App() {
     <div className="standard-page scan-page">
       <PageHeader title="Scan QR meja" onBack={pageBack} right={<button className="header-icon" type="button" onClick={() => openModal('scanHelp')} aria-label="Bantuan scan"><CircleHelp size={19} /></button>} />
       <div className="scan-intro"><span className="scan-page-icon"><ScanLine size={21} /></span><div><h2>Pesan langsung ke mejamu</h2><p>Scan QR di meja atau masukkan nomornya.</p></div></div>
-      {cameraInvalidMessage && <div className="inline-notice notice-warning"><Info size={16} />{cameraInvalidMessage}</div>}
+      {cameraInvalidMessage && <div className="inline-notice notice-warning" role="alert"><Info size={16} />{cameraInvalidMessage}</div>}
       <ScannerView onDetected={(table) => { setPendingTable(table); setCameraInvalidMessage(''); openModal('tableConfirm', { table }); }} onInvalid={(message) => setCameraInvalidMessage(message)} />
       {selectedTable && <div className="current-table"><CheckCircle2 size={16} /> Meja {selectedTable} sudah dipilih <button type="button" onClick={() => setSelectedTable(null)}>Hapus</button></div>}
     </div>
@@ -1123,7 +1610,7 @@ function App() {
     return (
       <div className="standard-page rating-page">
         <PageHeader title="Beri penilaian" onBack={pageBack} />
-        <div className="rating-screen"><div className="rating-success-mark"><ThumbsUp size={27} /></div><span className="eyebrow">PESANAN SELESAI</span><h2>Gimana rasanya?</h2><p>Bagaimana pengalamanmu di <b>{stall?.name || 'kantin'}</b>?</p><div className="rating-order-ref">{order?.id || ''} · {stall?.category || ''}</div>
+        <div className="rating-screen"><div className="rating-success-mark"><ThumbsUp size={27} /></div><span className="eyebrow">PESANAN SELESAI</span><h2>Gimana rasanya?</h2><p>Bagaimana pengalamanmu di <b>{stall?.name || 'kantin'}</b>?</p><div className="rating-order-ref">{order?.orderCode || order?.id || ''} · {stall?.category || ''}</div>
           <div className="star-picker" role="radiogroup" aria-label="Pilih rating dari satu sampai lima bintang">{[1, 2, 3, 4, 5].map((star) => <button key={star} type="button" className={ratingStars >= star ? 'selected' : ''} onClick={() => setRatingStars(star)} aria-label={`${star} bintang`} aria-checked={ratingStars === star} role="radio"><Star size={34} fill={ratingStars >= star ? 'currentColor' : 'none'} /></button>)}</div><p className="rating-hint">{ratingStars === 0 ? 'Ketuk bintang untuk memberi rating' : ['', 'Kurang puas', 'Bisa lebih baik', 'Cukup memuaskan', 'Enak banget!', 'Sempurna!'][ratingStars]}</p>
           <label className="rating-comment-label" htmlFor="rating-comment">Ceritakan sedikit (opsional)</label><textarea id="rating-comment" maxLength="240" placeholder="Apa yang paling kamu suka?" value={ratingComment} onChange={(event) => setRatingComment(event.target.value)} /><span className="character-count">{ratingComment.length}/240</span>
           <button className="button button-primary button-full" type="button" onClick={saveRating} disabled={!ratingStars}>Kirim rating <ArrowRight size={16} /></button><button className="skip-rating" type="button" onClick={() => navigate('orders')}>Nanti saja</button>
@@ -1136,11 +1623,11 @@ function App() {
     <div className="standard-page profile-page">
       <PageHeader title="Profil & pengaturan" onBack={pageBack} />
       <div className="profile-card"><div className="profile-avatar">{initials(profileDraft || profileName)}</div><div className="profile-copy"><span className="eyebrow">AKUN DI PERANGKAT INI</span><h2>{profileName || 'Teman kantin'}</h2><p>Perubahan tersimpan di HP ini.</p></div></div>
-      <section className="profile-section"><div className="profile-section-title"><UserRound size={17} /><h3>Nama panggilan</h3></div><form className="profile-name-form" onSubmit={(event) => { event.preventDefault(); setProfileName(profileDraft.trim().slice(0, 32)); notify('Nama profil diperbarui.'); }}><input maxLength="32" placeholder="Contoh: Rani" value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} /><button className="button button-primary" type="submit">Simpan</button></form></section>
-      <section className="profile-section"><div className="profile-section-title"><SettingsIcon /><h3>Preferensi</h3></div><button className="settings-row" type="button" onClick={() => setNotificationsEnabled((value) => !value)}><span className="settings-row-icon"><BellRing size={17} /></span><span><b>Pengingat pesanan</b><small>{notificationsEnabled ? 'Aktif di perangkat ini' : 'Nonaktif'}</small></span><span className={`toggle-switch ${notificationsEnabled ? 'on' : ''}`}><i /></span></button><button className="settings-row" type="button" onClick={() => navigate('favorites')}><span className="settings-row-icon"><Heart size={17} /></span><span><b>Menu favorit</b><small>{favorites.length} menu tersimpan</small></span><ChevronRight size={17} /></button></section>
+      <section className="profile-section"><div className="profile-section-title"><UserRound size={17} /><h3>Nama panggilan</h3></div><form className="profile-name-form" onSubmit={(event) => { event.preventDefault(); setProfileName(profileDraft.trim().slice(0, 32)); notify('Nama profil diperbarui.'); }}><input maxLength="32" aria-label="Nama panggilan" placeholder="Contoh: Rani" value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} /><button className="button button-primary" type="submit">Simpan</button></form></section>
+      <section className="profile-section"><div className="profile-section-title"><SettingsIcon /><h3>Preferensi</h3></div><button className="settings-row" type="button" aria-pressed={notificationsEnabled} onClick={() => setNotificationsEnabled((value) => !value)}><span className="settings-row-icon"><BellRing size={17} /></span><span><b>Pengingat pesanan</b><small>{notificationsEnabled ? 'Aktif di perangkat ini' : 'Nonaktif'}</small></span><span className={`toggle-switch ${notificationsEnabled ? 'on' : ''}`}><i /></span></button><button className="settings-row" type="button" onClick={() => navigate('favorites')}><span className="settings-row-icon"><Heart size={17} /></span><span><b>Menu favorit</b><small>{favorites.length} menu tersimpan</small></span><ChevronRight size={17} /></button></section>
       <section className="profile-section install-section"><div className="profile-section-title"><Download size={17} /><h3>Aplikasi SUKAntin</h3></div>{IS_TAURI ? <p>Kamu memakai aplikasi Android SUKAntin. Menu, keranjang, dan pesanan tersimpan di perangkat ini.</p> : <><p>Pasang aplikasi agar lebih cepat dibuka dan tetap bisa melihat menu saat koneksi terbatas.</p><button className="button button-primary button-full" type="button" onClick={handleInstall}><Download size={16} /> Pasang di perangkat</button></>}<div className="offline-status"><span className={online ? 'online-dot' : 'offline-dot'} />{online ? 'Koneksi aktif' : 'Sedang offline'} · data lokal tetap tersedia</div></section>
       <button className="reset-data-button" type="button" onClick={() => openModal('resetData')}><LogOut size={16} /> Reset data demo</button>
-      <div className="profile-footnote"><ShieldCheck size={15} /><span>Keranjang, pesanan, dan rating disimpan secara lokal di browser ini.<br />SUKAntin versi 1.2.0 · Aplikasi demo<br />Foto stok: Pexels — Kelvin Agustinus & Gita Nu.</span></div>
+      <div className="profile-footnote"><ShieldCheck size={15} /><span>Keranjang dan profil tersimpan di perangkat ini; pesanan tersinkron dengan kantin.<br />SUKAntin versi 1.2.0 · Aplikasi demo<br />Foto stok: Pexels — Kelvin Agustinus & Gita Nu.</span></div>
     </div>
   );
 
@@ -1153,6 +1640,7 @@ function App() {
     if (page === 'checkout') return renderCheckoutPage();
     if (page === 'payment') return renderPaymentPage();
     if (page === 'orders') return renderOrdersPage();
+    if (page === 'orderStatus') return renderOrderStatusPage();
     if (page === 'orderDetail') return renderOrderDetailPage();
     if (page === 'scan') return renderScanPage();
     if (page === 'favorites') return renderFavoritesPage();
@@ -1164,23 +1652,23 @@ function App() {
   const renderModal = () => {
     if (!modal) return null;
     const item = modal.item;
-    const modalOrder = orders.find((order) => order.id === modal.orderId) || detailOrder;
+    const modalOrder = modal.orderId ? orders.find((order) => order.id === modal.orderId) || null : detailOrder;
     const itemModal = modal.type === 'item';
     return (
-      <Sheet onClose={closeModal} label={itemModal ? `Detail ${item?.name}` : 'Konfirmasi SUKAntin'}>
-        {modal.type === 'item' && item && <div className="item-detail-modal"><FoodImage src={item.image} emoji={item.emoji} alt={item.name} className="detail-food-image" /><span className="detail-stall-label" style={{ '--stall-color': getStall(item.stall)?.color }}>{getStall(item.stall)?.name} · {item.prepMinutes} mnt</span><h2>{item.name}</h2><p>{item.description}</p><strong className="detail-price">{money(item.price, true)}</strong><div className="detail-note-section"><label htmlFor="detail-note">Catatan untuk kantin <span>opsional</span></label><textarea id="detail-note" maxLength="120" placeholder="Contoh: sambal dipisah, tidak pedas" value={detailNote} onChange={(event) => setDetailNote(event.target.value)} /><div className="note-chips">{['Pedas', 'Tidak pedas', 'Sambal dipisah'].map((note) => <button key={note} className={detailNote === note ? 'selected' : ''} type="button" onClick={() => setDetailNote(detailNote === note ? '' : note)}>{note}</button>)}</div></div><div className="modal-add-bottom"><div className="stepper detail-stepper"><button type="button" onClick={() => setDetailQty((value) => Math.max(1, value - 1))} aria-label="Kurangi jumlah"><Minus size={15} /></button><span>{detailQty}</span><button type="button" onClick={() => setDetailQty((value) => value + 1)} aria-label="Tambah jumlah"><Plus size={15} /></button></div><button className="button button-primary" type="button" onClick={() => { addLine(item, detailQty, detailNote.trim()); closeModal(); }}>Tambah · {money(item.price * detailQty)}</button></div></div>}
+      <Sheet key={modal.type} onClose={closeModal} label={itemModal ? `Detail ${item?.name}` : 'Konfirmasi SUKAntin'}>
+        {modal.type === 'item' && item && <div className="item-detail-modal"><FoodImage src={item.image} emoji={item.emoji} alt={item.name} className="detail-food-image" /><span className="detail-stall-label" style={{ '--stall-color': getStall(item.stall)?.color }}>{getStall(item.stall)?.name} · {item.prepMinutes} mnt</span><h2>{item.name}</h2><p>{item.description}</p><strong className="detail-price">{money(item.price, true)}</strong><div className="detail-note-section"><label htmlFor="detail-note">Catatan untuk kantin <span>opsional</span></label><textarea id="detail-note" maxLength="120" placeholder="Contoh: sambal dipisah, tidak pedas" value={detailNote} onChange={(event) => setDetailNote(event.target.value)} /><div className="note-chips">{['Pedas', 'Tidak pedas', 'Sambal dipisah'].map((note) => <button key={note} className={detailNote === note ? 'selected' : ''} type="button" onClick={() => setDetailNote(detailNote === note ? '' : note)}>{note}</button>)}</div></div><div className="modal-add-bottom"><div className="stepper detail-stepper"><button type="button" onClick={() => setDetailQty((value) => Math.max(1, value - 1))} aria-label="Kurangi jumlah"><Minus size={15} /></button><span>{detailQty}</span><button type="button" disabled={detailQty >= MAX_LINE_QTY} onClick={() => setDetailQty((value) => Math.min(MAX_LINE_QTY, value + 1))} aria-label="Tambah jumlah"><Plus size={15} /></button></div><button className="button button-primary" type="button" onClick={() => { addLine(item, detailQty, detailNote.trim()); closeModal(); }}>Tambah · {money(item.price * detailQty)}</button></div></div>}
         {modal.type === 'editNote' && item && <div className="simple-modal"><div className="modal-icon-wrap peach"><Utensils size={22} /></div><span className="eyebrow">{getStall(item.stall)?.name}</span><h2>Catatan pesanan</h2><p>{item.name}</p><textarea autoFocus maxLength="120" placeholder="Contoh: sambal dipisah" value={editingNote} onChange={(event) => setEditingNote(event.target.value)} /><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={() => { setCart((previous) => ({ ...previous, [item.id]: { ...(typeof previous[item.id] === 'number' ? { qty: previous[item.id] } : previous[item.id]), note: editingNote.trim() } })); closeModal(); notify('Catatan disimpan.'); }}>Simpan catatan</button><button className="text-button" type="button" onClick={closeModal}>Kembali</button></div></div>}
         {modal.type === 'clearCart' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Trash2 size={22} /></div><h2>Kosongkan keranjang?</h2><p>Semua {cartCount} item yang sudah kamu pilih akan dihapus.</p><div className="modal-action-stack"><button className="button button-danger button-full" type="button" onClick={() => { setCart({}); closeModal(); notify('Keranjang sudah dikosongkan.'); }}>Ya, kosongkan</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Jangan dulu</button></div></div>}
-        {modal.type === 'cancelPayment' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><h2>Batalkan pembayaran?</h2><p>Pesanan belum dibuat. Kamu bisa kembali ke pilihan pembayaran kapan saja.</p><div className="modal-action-stack"><button className="button button-secondary button-full" type="button" onClick={closeModal}>Lanjutkan bayar</button><button className="text-button" type="button" onClick={() => { cancelDigitalPayment(); notify('Pembayaran dibatalkan.'); }}>Ya, kembali ke pilihan pembayaran</button></div></div>}
-        {modal.type === 'paymentSuccess' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">PEMBAYARAN TERVERIFIKASI · DEMO</span><h2>Berhasil dibayar!</h2><p>Pesanan <b>{modal.orderId}</b> sudah diteruskan ke kantin.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat status pesanan <ArrowRight size={16} /></button></div>}
-        {modal.type === 'cashCreated' && <div className="simple-modal success-modal"><div className="modal-icon-wrap peach"><Banknote size={24} /></div><span className="eyebrow">PESANAN BERHASIL DIBUAT</span><h2>Bayar di kasir kantin</h2><p>Pesanan <b>{modal.orderId}</b> siap. Tunjukkan tagihan tunai di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat tagihan <ArrowRight size={16} /></button></div>}
-        {modal.type === 'paymentFail' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={23} /></div><span className="eyebrow">SIMULASI PEMBAYARAN</span><h2>Pembayaran belum berhasil</h2><p>Jangan khawatir, pesananmu belum dibuat. Coba lagi sebelum waktu habis.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={closeModal}>Coba lagi</button><button className="text-button" type="button" onClick={() => openModal('cancelPayment')}>Batalkan pembayaran</button></div></div>}
-        {modal.type === 'paymentExpired' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Clock3 size={23} /></div><span className="eyebrow">BATAS WAKTU HABIS</span><h2>Kode pembayaran kedaluwarsa</h2><p>Waktu pembayaran sudah berakhir. Buat kode baru untuk melanjutkan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={() => { if (midtransPayment) { setMidtransPayment(null); setPaymentExpiresAt(null); closeModal(); navigate('checkout'); return; } paymentExpiredForRef.current = null; setPaymentExpiresAt(Date.now() + 10 * 60 * 1000); setPaymentSeconds(600); closeModal(); }}>Buat kode baru <RefreshCw size={15} /></button><button className="text-button" type="button" onClick={() => navigate('checkout')}>Pilih metode lain</button></div></div>}
+        {modal.type === 'cancelPayment' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><h2>Batalkan pembayaran?</h2><p>Pesananmu sudah tersimpan. Kamu bisa melanjutkan pembayaran nanti dari halaman pesanan.</p><div className="modal-action-stack"><button className="button button-secondary button-full" type="button" onClick={closeModal}>Lanjutkan bayar</button><button className="text-button" type="button" onClick={() => { cancelDigitalPayment(); notify('Pembayaran dibatalkan.'); }}>Ya, kembali ke daftar pesanan</button></div></div>}
+        {modal.type === 'paymentSuccess' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">PEMBAYARAN TERVERIFIKASI · DEMO</span><h2>Berhasil dibayar!</h2><p>Pesanan <b>{modal.orderCode || modal.orderId}</b> sudah diteruskan ke kantin.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat status pesanan <ArrowRight size={16} /></button></div>}
+        {modal.type === 'cashCreated' && <div className="simple-modal success-modal"><div className="modal-icon-wrap peach"><Banknote size={24} /></div><span className="eyebrow">PESANAN BERHASIL DIBUAT</span><h2>Bayar di kasir kantin</h2><p>Pesanan <b>{modal.orderCode || modal.orderId}</b> siap. Tunjukkan tagihan tunai di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat tagihan <ArrowRight size={16} /></button></div>}
+        {modal.type === 'paymentFail' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={23} /></div><span className="eyebrow">SIMULASI PEMBAYARAN</span><h2>Pembayaran belum berhasil</h2><p>Pesananmu tetap tersimpan. Coba lagi sebelum waktu habis.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={closeModal}>Coba lagi</button><button className="text-button" type="button" onClick={() => openModal('cancelPayment')}>Batalkan pembayaran</button></div></div>}
+        {modal.type === 'paymentExpired' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Clock3 size={23} /></div><span className="eyebrow">BATAS WAKTU HABIS</span><h2>Kode pembayaran kedaluwarsa</h2><p>Waktu pembayaran sudah berakhir. Pesananmu tetap tersimpan dan bisa dibayar nanti.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={leavePayment}>Lihat pesanan <ReceiptText size={15} /></button><button className="text-button" type="button" onClick={leavePayment}>Tutup</button></div></div>}
         {modal.type === 'paymentDemo' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Sparkles size={22} /></div><span className="eyebrow">MODE DEMO</span><h2>Coba alur pembayaran</h2><p>Pilih hasil simulasi. Tidak ada pembayaran sungguhan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={completeDigitalPayment}><Check size={16} /> Pembayaran sukses</button><button className="button button-secondary button-full" type="button" onClick={() => openModal('paymentFail')}>Simulasikan gagal</button><button className="button button-secondary button-full" type="button" onClick={() => { setPaymentExpiresAt(Date.now() + 250); closeModal(); }}>Simulasikan kedaluwarsa</button></div></div>}
         {modal.type === 'tableConfirm' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><MapPin size={23} /></div><span className="eyebrow">QR MEJA TERBACA</span><h2>Meja {modal.table} terdeteksi</h2><p>Pesananmu akan ditautkan ke Meja {modal.table}. Kamu masih bisa mengubahnya nanti.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={acceptTable}>Pakai Meja {modal.table}</button><button className="text-button" type="button" onClick={closeModal}>Pilih nanti</button></div></div>}
-        {modal.type === 'cancelForm' && <div className="simple-modal cancel-form"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><span className="eyebrow">PESANAN {modalOrder?.id}</span><h2>Ajukan pembatalan?</h2><p>Permintaanmu akan dikirim ke kantin untuk ditinjau.</p><fieldset className="cancel-reasons"><legend>Pilih alasan pembatalan</legend>{['Salah menu / salah jumlah pesanan', 'Waktu tunggu pesanan terlalu lama', 'Lainnya (tulis alasan di bawah)'].map((reason) => <label key={reason} className={cancelReason === reason ? 'selected' : ''}><input type="radio" name="cancel-reason" value={reason} checked={cancelReason === reason} onChange={() => setCancelReason(reason)} /><span>{reason}</span></label>)}</fieldset>{cancelReason.startsWith('Lainnya') && <textarea maxLength="160" placeholder="Tulis alasanmu..." value={cancelOtherText} onChange={(event) => setCancelOtherText(event.target.value)} />}<div className="modal-action-stack"><button className="button button-danger button-full" type="button" disabled={cancelReason.startsWith('Lainnya') && !cancelOtherText.trim()} onClick={() => modalOrder && requestCancellation(modalOrder)}>Kirim permintaan</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Kembali</button></div></div>}
-        {modal.type === 'cancelApproved' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pembatalan disetujui</h2><p>Pesanan {modal.orderId} dibatalkan. Status pengembalian pembayaran, jika ada, tercatat di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
-        {modal.type === 'cancelRejected' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pesanan tetap diproses</h2><p>Permintaan pembatalan {modal.orderId} ditolak. Pesanan kembali ke status diproses.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat pesanan</button></div>}
+        {modal.type === 'cancelForm' && <div className="simple-modal cancel-form"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><span className="eyebrow">PESANAN {modalOrder?.orderCode || modalOrder?.id || modal.orderId}</span><h2>Ajukan pembatalan?</h2><p>Mode demo: permintaan ini ditinjau di perangkat, belum dikirim ke kantin.</p><fieldset className="cancel-reasons"><legend>Pilih alasan pembatalan</legend>{['Salah menu / salah jumlah pesanan', 'Waktu tunggu pesanan terlalu lama', 'Lainnya (tulis alasan di bawah)'].map((reason) => <label key={reason} className={cancelReason === reason ? 'selected' : ''}><input type="radio" name="cancel-reason" value={reason} checked={cancelReason === reason} onChange={() => setCancelReason(reason)} /><span>{reason}</span></label>)}</fieldset>{cancelReason.startsWith('Lainnya') && <textarea maxLength="160" placeholder="Tulis alasanmu..." value={cancelOtherText} onChange={(event) => setCancelOtherText(event.target.value)} />}<div className="modal-action-stack"><button className="button button-danger button-full" type="button" disabled={cancelReason.startsWith('Lainnya') && !cancelOtherText.trim()} onClick={() => modalOrder && requestCancellation(modalOrder)}>Kirim permintaan</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Kembali</button></div></div>}
+        {modal.type === 'cancelApproved' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pembatalan disetujui</h2><p>Pesanan {modal.orderCode || modal.orderId} dibatalkan. Status pengembalian pembayaran, jika ada, tercatat di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
+        {modal.type === 'cancelRejected' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pesanan tetap diproses</h2><p>Permintaan pembatalan {modal.orderCode || modal.orderId} ditolak. Pesanan kembali ke status diproses.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat pesanan</button></div>}
         {modal.type === 'cancelNotAllowed' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><h2>Pesanan sudah diproses</h2><p>Pesanan tidak bisa dibatalkan setelah kantin mulai menyiapkannya. Hubungi kantin jika kamu butuh bantuan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'ratingSent' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Star size={23} fill="currentColor" /></div><span className="eyebrow">TERIMA KASIH</span><h2>Rating terkirim!</h2><p>Masukanmu membantu {getStall(modal.entry?.stallId)?.name || 'kantin'} jadi lebih baik.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Selesai</button></div>}
         {modal.type === 'notifications' && <div className="simple-modal"><div className="modal-icon-wrap peach"><BellRing size={22} /></div><h2>{notificationsEnabled ? 'Pengingat pesanan aktif' : 'Pengingat pesanan nonaktif'}</h2><p>{notificationsEnabled ? 'Di demo ini, perubahan status ditampilkan langsung di halaman pesanan.' : 'Aktifkan pengingat dari Profil & pengaturan kapan saja.'}</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
@@ -1197,7 +1685,7 @@ function App() {
     <div className={`app-background ${IS_TAURI ? 'is-tauri' : ''}`}>
       <div className="app-shell" data-page={page}>
         <StatusBar />
-        {!online && <div className="offline-banner"><WifiOff size={15} /><span>Kamu sedang offline. Data lokal tetap bisa dibuka.</span></div>}
+        {!online && <div className="offline-banner" role="status"><WifiOff size={15} /><span>Kamu sedang offline. Data lokal tetap bisa dibuka.</span></div>}
         <main className="page-scroll" ref={scrollRef} key={page}>
           {renderPage()}
         </main>

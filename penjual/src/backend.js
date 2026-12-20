@@ -5,125 +5,216 @@ import { createClient } from '@supabase/supabase-js';
 export const SUPABASE_URL = 'https://uvonotaevfefgvaefbnb.supabase.co';
 export const SUPABASE_KEY = 'sb_publishable_w0FB65FYZoWtbesSSE-e8g_x27k3bzV';
 
-export const backend = createClient(SUPABASE_URL, SUPABASE_KEY);
+export const backend = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: false,
+    // Terpisah dari sesi aplikasi pembeli bila keduanya berbagi origin.
+    storageKey: 'sukantin.penjual.auth',
+  },
+});
 
-export const loadCatalog = async () => {
-  const [stallResult, itemResult] = await Promise.all([
-    backend.from('stalls').select('*').order('id'),
-    backend.from('menu_items').select('*').order('id'),
-  ]);
-  if (stallResult.error) throw stallResult.error;
-  if (itemResult.error) throw itemResult.error;
+const requireData = (result) => {
+  if (result.error) throw result.error;
+  return result.data;
+};
+
+export const getSellerSession = async () => requireData(await backend.auth.getSession())?.session || null;
+
+export const signInSeller = async (email, password) => {
+  const data = requireData(await backend.auth.signInWithPassword({
+    email: String(email || '').trim(),
+    password: String(password || ''),
+  }));
+  return data.session;
+};
+
+export const signOutSeller = async () => {
+  try {
+    const { error } = await backend.auth.signOut();
+    if (!error) return;
+  } catch {
+    // Jaringan gagal; lanjut bersihkan sesi lokal.
+  }
+  // Saat offline, server tidak bisa dihubungi; tetap bersihkan sesi lokal.
+  await backend.auth.signOut({ scope: 'local' });
+};
+
+// Pantau perubahan sesi (token refresh, logout dari tab/aplikasi lain).
+export const onSellerAuthChange = (callback) => {
+  const { data } = backend.auth.onAuthStateChange((event, session) => callback(event, session));
+  return () => data.subscription.unsubscribe();
+};
+
+const mapProfile = (row) => row && ({
+  role: row.role || 'pembeli',
+  displayName: row.display_name || '',
+  stallId: row.stall_id || '',
+});
+
+export const loadSellerProfile = async () => {
+  const { data: userData, error: userError } = await backend.auth.getUser();
+  if (userError) throw userError;
+  const user = userData?.user;
+  if (!user) throw new Error('Sesi berakhir. Silakan masuk lagi.');
+
+  const row = requireData(await backend
+    .from('profiles')
+    .select('user_id, role, display_name, stall_id')
+    .eq('user_id', user.id)
+    .maybeSingle());
+
+  return row ? { ...mapProfile(row), email: user.email || '' } : null;
+};
+
+export const fetchStall = async (stallId) => {
+  if (!stallId) return null;
+  const row = requireData(await backend
+    .from('stalls')
+    .select('id, name, category, tagline, emoji, color, hours')
+    .eq('id', stallId)
+    .maybeSingle());
+  return row || null;
+};
+
+// Nama/harga menu dipakai sebagai cadangan bila baris pesanan hanya menyimpan menu_id.
+export const fetchMenuIndex = async (stallId = null) => {
+  let query = backend.from('menu_items').select('id, stall, name, price, emoji');
+  if (stallId) query = query.eq('stall', stallId);
+  const rows = requireData(await query);
+  return Object.fromEntries((rows || []).map((row) => [row.id, row]));
+};
+
+const toNumber = (value, fallback = 0) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+};
+
+const mapLine = (line, index) => {
+  if (!line || typeof line !== 'object') return null;
+  const menuId = line.menu_id || line.menuId || line.itemId || line.item_id || line.id || '';
+  const qty = toNumber(line.qty ?? line.quantity, 0);
+  if (!menuId && !line.name && !qty) return null;
   return {
-    stalls: (stallResult.data || []).map((row) => ({
-      id: row.id,
-      name: row.name,
-      category: row.category,
-      tagline: row.tagline,
-      rating: row.rating === null ? null : Number(row.rating),
-      queue: row.queue,
-      estimate: row.estimate,
-      color: row.color,
-      image: row.image,
-      emoji: row.emoji,
-      hours: row.hours,
-    })),
-    items: (itemResult.data || []).map((row) => ({
-      id: row.id,
-      stall: row.stall,
-      name: row.name,
-      description: row.description,
-      price: row.price,
-      prepMinutes: row.prep_minutes,
-      available: row.available,
-      emoji: row.emoji,
-      image: row.image,
-      type: row.type,
-      popular: row.popular,
-    })),
+    key: `${menuId || 'baris'}-${index}`,
+    menuId,
+    name: line.name || line.item_name || line.menu_name || '',
+    price: toNumber(line.price ?? line.unit_price ?? line.unitPrice, 0),
+    qty: qty > 0 ? qty : 1,
+    note: line.note || '',
+    emoji: line.emoji || '',
   };
 };
 
-const toOrderRow = (order) => ({
-  id: order.id,
-  lines: order.lines || [],
-  stall_ids: order.stallIds || [],
-  status: order.status,
-  payment_method: order.paymentMethod ?? null,
-  payment_status: order.paymentStatus ?? null,
-  cash_payments: order.cashPayments || {},
-  table_number: order.table ?? null,
-  total: order.total ?? 0,
-  created_at: new Date(order.createdAt || Date.now()).toISOString(),
-  history: order.history || [],
-  cancellation_reason: order.cancellationReason ?? null,
-});
-
-const fromOrderRow = (row) => ({
+export const mapOrderRow = (row) => ({
   id: row.id,
-  lines: row.lines || [],
-  stallIds: row.stall_ids || [],
-  status: row.status,
-  paymentMethod: row.payment_method,
-  paymentStatus: row.payment_status,
-  cashPayments: row.cash_payments || {},
-  table: row.table_number,
-  total: row.total,
-  createdAt: new Date(row.created_at).getTime(),
-  history: row.history || [],
-  ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
+  code: row.order_code || row.id,
+  stallId: row.stall_id || '',
+  status: row.status || 'MENUNGGU_PERSETUJUAN',
+  paymentMethod: row.payment_method || null,
+  paymentStatus: row.payment_status || null,
+  total: toNumber(row.total, 0),
+  lines: (Array.isArray(row.lines) ? row.lines : []).map(mapLine).filter(Boolean),
+  table: row.table_number ?? null,
+  note: row.note || '',
+  createdAt: row.created_at || new Date().toISOString(),
+  history: Array.isArray(row.history) ? row.history : [],
+  cancellationReason: row.cancellation_reason || '',
 });
 
-export const fetchOrders = async () => {
-  const { data, error } = await backend.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
-  if (error) throw error;
-  return (data || []).map(fromOrderRow);
+// Kolom yang dibutuhkan dashboard penjual. Jangan select('*'): access_token
+// pesanan adalah kunci publik untuk cek status dan tidak perlu ada di klien ini.
+const ORDER_COLUMNS = [
+  'id', 'order_code', 'stall_id', 'status', 'payment_method', 'payment_status',
+  'total', 'lines', 'table_number', 'note', 'created_at', 'history', 'cancellation_reason',
+].join(', ');
+
+export const fetchStallOrders = async (stallId, { limit = 100 } = {}) => {
+  if (!stallId) throw new Error('Akun penjual belum terhubung ke kantin.');
+  const rows = requireData(await backend
+    .from('orders')
+    .select(ORDER_COLUMNS)
+    .eq('stall_id', stallId)
+    .order('created_at', { ascending: false })
+    .limit(limit));
+  return (rows || []).map(mapOrderRow);
 };
 
-export const saveOrder = async (order) => {
-  const { error } = await backend.from('orders').upsert(toOrderRow(order));
-  if (error) throw error;
+// Rentang hari lokal perangkat (bukan UTC), dikonversi ke ISO untuk timestamptz.
+const localDayRange = (date = new Date()) => {
+  const start = new Date(date);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return { start, end };
 };
 
-export const deleteAllOrders = async () => {
-  const { error } = await backend.from('orders').delete().neq('id', '');
-  if (error) throw error;
+// Pesanan hari ini untuk laporan, tanpa batas 100 seperti daftar utama.
+// Predikat eq(stall_id) + range(created_at) dilayani index
+// orders_stall_created_idx (stall_id, created_at desc).
+export const fetchTodayOrders = async (stallId, date = new Date()) => {
+  if (!stallId) throw new Error('Akun penjual belum terhubung ke kantin.');
+  const { start, end } = localDayRange(date);
+  const rows = requireData(await backend
+    .from('orders')
+    .select('id, status, total, payment_method, payment_status, created_at')
+    .eq('stall_id', stallId)
+    .gte('created_at', start.toISOString())
+    .lt('created_at', end.toISOString()));
+  return (rows || []).map((row) => ({
+    id: row.id,
+    status: row.status || 'MENUNGGU_PERSETUJUAN',
+    total: toNumber(row.total, 0),
+    paymentMethod: row.payment_method || null,
+    paymentStatus: row.payment_status || null,
+    createdAt: row.created_at || start.toISOString(),
+  }));
 };
 
-export const saveRating = async (entry) => {
-  const { error } = await backend.from('ratings').insert({
-    order_id: entry.orderId,
-    stall_id: entry.stallId,
-    stars: entry.stars,
-    comment: entry.comment || '',
-  });
-  if (error) throw error;
+// Nilai filter realtime memakai sintaks PostgREST; kutip bila ada karakter khusus.
+const realtimeFilterValue = (value) => (/^[A-Za-z0-9_-]+$/.test(value)
+  ? value
+  : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+
+export const subscribeStallOrders = (stallId, onChange, onStatus) => {
+  const stall = String(stallId || '').trim();
+  if (!stall) throw new Error('Akun penjual belum terhubung ke kantin.');
+  const unique = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const channel = backend
+    .channel(`stall-orders-${unique}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'orders', filter: `stall_id=eq.${realtimeFilterValue(stall)}` },
+      (payload) => onChange?.(payload),
+    )
+    .subscribe((status) => onStatus?.(status));
+
+  return () => { backend.removeChannel(channel); };
 };
 
-export const startMidtransPayment = async ({ orderId, grossAmount, method, customerName }) => {
-  const { data, error } = await backend.functions.invoke('midtrans-create', {
-    body: { order_id: orderId, gross_amount: grossAmount, method, customer_name: customerName },
-  });
-  if (error) throw error;
+const SELLER_ACTIONS = new Set(['terima', 'proses', 'siap', 'selesai', 'tolak', 'batal', 'tunai_lunas']);
+
+export const sellerUpdateOrder = async (orderId, action, reason = null) => {
+  const id = String(orderId || '').trim();
+  const act = String(action || '').trim().toLowerCase();
+  if (!id || !SELLER_ACTIONS.has(act)) throw new Error('Aksi pesanan tidak lengkap.');
+  const data = requireData(await backend.rpc('seller_update_order', {
+    p_order_id: id,
+    p_action: act,
+    p_reason: reason ? String(reason).trim() : null,
+  }));
   return data;
 };
 
 export const fetchPayment = async (orderId) => {
-  const { data, error } = await backend
+  if (!orderId) return null;
+  const row = requireData(await backend
     .from('payments')
-    .select('*')
+    .select('id, order_id, provider, method, gross_amount, status, payment_type, created_at, updated_at')
     .eq('order_id', orderId)
     .order('created_at', { ascending: false })
     .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  return data;
-};
-
-export const subscribeOrders = (onChange) => {
-  const channel = backend
-    .channel('orders-sync')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, onChange)
-    .subscribe();
-  return () => { backend.removeChannel(channel); };
+    .maybeSingle());
+  return row || null;
 };

@@ -137,10 +137,14 @@ jobs:
           path = Path("src-tauri/gen/android/app/build.gradle.kts")
           text = path.read_text()
           if "signingConfigs.getByName(\"release\")" not in text:
+              # `java` di dalam blok android { } adalah ekstensi Gradle, bukan
+              # paket Java; impor eksplisit menghindari bentrok nama.
+              if "import java.util.Properties" not in text:
+                  text = "import java.util.Properties\n" + text
               signing = """
                   signingConfigs {
                       create("release") {
-                          val props = java.util.Properties()
+                          val props = Properties()
                           rootProject.file("keystore.properties").inputStream().use { props.load(it) }
                           storeFile = file(props.getProperty("storeFile"))
                           storePassword = props.getProperty("storePassword")

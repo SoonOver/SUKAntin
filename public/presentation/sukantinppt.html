@@ -1,0 +1,2880 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SUKAntin — Presentasi 3D High-Detail IMK (Kelompok 9)</title>
+  <!-- Google Fonts: Playfair Display & Plus Jakarta Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js r128 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    :root {
+      --bg-obsidian: #14110F;
+      --text-alabaster: #FAF6F0;
+      --accent-terracotta: #EA580C;
+      --accent-peach: #FDBA74;
+      --accent-emerald: #16A34A;
+      --accent-mint: #86EFAC;
+      --accent-sand: #D6B898;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-obsidian);
+      color: var(--text-alabaster);
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .font-editorial {
+      font-family: "Playfair Display", Georgia, "Times New Roman", serif;
+    }
+
+    #webgl-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+      cursor: grab;
+    }
+    #webgl-canvas:active {
+      cursor: grabbing;
+    }
+
+    /* Smooth Dark Obsidian Gradient Scrim on Left for Legibility */
+    .editorial-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+      background: linear-gradient(
+        96deg,
+        rgba(20, 17, 15, 0.94) 0%,
+        rgba(20, 17, 15, 0.84) 34%,
+        rgba(20, 17, 15, 0.42) 53%,
+        rgba(20, 17, 15, 0.06) 74%,
+        rgba(20, 17, 15, 0.0) 100%
+      );
+    }
+
+    .bottom-vignette {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 120px;
+      z-index: 6;
+      pointer-events: none;
+      background: linear-gradient(to top, rgba(20, 17, 15, 0.92), rgba(20, 17, 15, 0));
+    }
+
+    #slide-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      padding: 2.5rem 3.5rem 5.5rem 3.5rem;
+    }
+
+    .slide-content-box {
+      width: 100%;
+      max-width: 560px;
+      transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes fadeSlideUp {
+      0% { opacity: 0; transform: translateY(18px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+
+    .anim-item {
+      opacity: 0;
+      animation: fadeSlideUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .delay-1 { animation-delay: 0.05s; }
+    .delay-2 { animation-delay: 0.14s; }
+    .delay-3 { animation-delay: 0.24s; }
+    .delay-4 { animation-delay: 0.34s; }
+    .delay-5 { animation-delay: 0.44s; }
+    .delay-6 { animation-delay: 0.54s; }
+
+    #transport-bar {
+      position: fixed;
+      left: 1.5rem;
+      right: 1.5rem;
+      bottom: 1.15rem;
+      z-index: 30;
+      background: rgba(26, 22, 19, 0.86);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(250, 246, 240, 0.12);
+      border-radius: 16px;
+      padding: 0.65rem 1.1rem;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+
+    body.clean-mode #transport-bar,
+    body.clean-mode #top-hud {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(16px);
+    }
+    body.clean-mode #top-hud {
+      transform: translateY(-16px);
+    }
+
+    #top-hud {
+      position: fixed;
+      top: 1.25rem;
+      left: 3.5rem;
+      right: 2rem;
+      z-index: 25;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+
+    .scrubber-track {
+      position: relative;
+      height: 8px;
+      background: rgba(250, 246, 240, 0.14);
+      border-radius: 999px;
+      cursor: pointer;
+      overflow: hidden;
+    }
+    .scrubber-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #EA580C, #FDBA74);
+      border-radius: 999px;
+      width: 0%;
+      pointer-events: none;
+    }
+    .scene-tick {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: rgba(20, 17, 15, 0.75);
+      pointer-events: none;
+    }
+
+    #replay-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 22;
+      display: none;
+      align-items: flex-end;
+      justify-content: flex-end;
+      padding: 0 2.5rem 6.5rem 2.5rem;
+      pointer-events: none;
+    }
+    #replay-overlay.visible {
+      display: flex;
+    }
+
+    #toast-box {
+      position: fixed;
+      top: 1.25rem;
+      right: 1.5rem;
+      z-index: 50;
+      background: rgba(26, 22, 19, 0.95);
+      border: 1px solid rgba(234, 88, 12, 0.6);
+      color: #FAF6F0;
+      padding: 0.75rem 1.1rem;
+      border-radius: 12px;
+      font-size: 0.85rem;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      transform: translateY(-10px);
+      pointer-events: none;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+    #toast-box.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 1024px) {
+      #slide-overlay { padding: 2rem 2rem 5.5rem 2rem; }
+      #top-hud { left: 2rem; }
+      .slide-content-box { max-width: 460px; }
+    }
+    @media (max-width: 768px) {
+      #slide-overlay { align-items: flex-end; padding: 1.25rem 1.25rem 6.5rem 1.25rem; }
+      .editorial-scrim {
+        background: linear-gradient(
+          to top,
+          rgba(20, 17, 15, 0.96) 0%,
+          rgba(20, 17, 15, 0.85) 45%,
+          rgba(20, 17, 15, 0.2) 78%,
+          rgba(20, 17, 15, 0) 100%
+        );
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Three.js WebGL Canvas -->
+  <canvas id="webgl-canvas"></canvas>
+
+  <!-- Scrims -->
+  <div class="editorial-scrim"></div>
+  <div class="bottom-vignette"></div>
+
+  <!-- Top Minimal HUD -->
+  <header id="top-hud">
+    <div class="flex items-center gap-2.5">
+      <span class="w-2.5 h-2.5 rounded-full bg-[#EA580C] shadow-[0_0_10px_#EA580C]"></span>
+      <span class="text-xs font-semibold tracking-[0.18em] uppercase text-[#D6B898]">SUKAntin · IMK Kelompok 9</span>
+    </div>
+    <div class="flex items-center gap-3">
+      <span id="scene-counter-badge" class="text-xs font-mono px-2.5 py-1 rounded-full bg-[#FAF6F0]/10 border border-[#FAF6F0]/15 text-[#FDBA74]">
+        SCENE 01 / 09
+      </span>
+      <span class="hidden sm:inline-block text-[11px] text-[#FAF6F0]/50">
+        Tekan <kbd class="px-1.5 py-0.5 rounded bg-[#FAF6F0]/10 text-[#FAF6F0]/80">H</kbd> untuk Clean Mode
+      </span>
+    </div>
+  </header>
+
+  <!-- Kinetic Editorial Typography Overlay -->
+  <main id="slide-overlay">
+    <div id="slide-content" class="slide-content-box"></div>
+  </main>
+
+  <!-- Replay Button when 72s finishes -->
+  <div id="replay-overlay">
+    <button id="btn-replay-end" class="pointer-events-auto flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#EA580C] hover:bg-[#c2410c] text-[#FAF6F0] font-semibold text-sm shadow-lg transition transform hover:scale-105">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+      </svg>
+      Putar Ulang Presentasi
+    </button>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast-box" role="status" aria-live="polite"></div>
+
+  <!-- Cinema Transport Control Bar -->
+  <footer id="transport-bar">
+    <!-- Scrubber Row -->
+    <div class="mb-2.5 flex items-center gap-3">
+      <span id="timecode-current" class="text-xs font-mono text-[#FDBA74] w-11">00:00</span>
+      <div id="scrubber-track" class="scrubber-track flex-1" title="Klik untuk melompat ke waktu tertentu">
+        <div id="scrubber-fill" class="scrubber-fill"></div>
+        <div id="scrubber-ticks"></div>
+      </div>
+      <span class="text-xs font-mono text-[#FAF6F0]/60 w-11 text-right">01:12</span>
+    </div>
+
+    <!-- Controls Row -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <!-- Left: Playback Controls -->
+      <div class="flex items-center gap-1.5">
+        <button id="btn-play-pause" class="p-2 rounded-lg bg-[#EA580C] hover:bg-[#c2410c] text-[#FAF6F0] transition" title="Play / Pause (Space)">
+          <svg id="icon-pause" class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          <svg id="icon-play" class="w-4 h-4 hidden" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button id="btn-restart" class="p-2 rounded-lg bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/20 text-[#FAF6F0] transition" title="Mulai Ulang">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9" />
+          </svg>
+        </button>
+        <button id="btn-prev" class="p-2 rounded-lg bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/20 text-[#FAF6F0] transition" title="Scene Sebelumnya (←)">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+        </button>
+        <button id="btn-next" class="p-2 rounded-lg bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/20 text-[#FAF6F0] transition" title="Scene Berikutnya (→)">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+        </button>
+        <span id="scene-title-mini" class="hidden md:inline-block ml-2 text-xs text-[#D6B898] truncate max-w-[260px]">
+          1. Hero Intro — SUKAntin
+        </span>
+      </div>
+
+      <!-- Right: Speed, Clean Mode, Export Video -->
+      <div class="flex items-center gap-2">
+        <button id="btn-speed" class="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/20 text-xs font-mono text-[#FAF6F0] transition" title="Kecepatan Putar">
+          1x
+        </button>
+        <button id="btn-clean" class="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/20 text-xs text-[#FAF6F0] transition" title="Sembunyikan UI (H)">
+          Clean Mode
+        </button>
+        <button id="btn-export" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803d] text-xs font-semibold text-[#FAF6F0] transition" title="Rekam & Unduh Video .webm">
+          <span id="export-dot" class="w-2 h-2 rounded-full bg-[#86EFAC]"></span>
+          <span id="export-label">Export Video (.webm)</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Offscreen 2D Composite Canvas for .webm Export -->
+  <canvas id="export-canvas" width="1280" height="720" class="hidden"></canvas>
+
+  <script>
+    /*************************************************************************
+     * SUKAntin — 60fps HIGH-DETAIL 3D Animated Presentation (Kelompok 9 IMK)
+     * 9 Honest Scenes (72 Seconds) · Procedural PBR Textures · Studio PMREM
+     *************************************************************************/
+
+    const TOTAL_DURATION = 72.0;
+
+    // 9 Honest Scenes (Zero Black-Box Testing)
+    const SCENES = [
+      {
+        id: 1,
+        start: 0,
+        end: 8,
+        shortTitle: "1. Hero Intro — SUKAntin",
+        tag: "PRESENTASI AKHIR UAS · IMK KASUS 4",
+        title: "SUKAntin",
+        subtitle: "Pesan Lintas Stand, Tanpa Antre Panjang.",
+        desc: "Perancangan & Implementasi Sistem Pemesanan Kantin Kampus Multi-Stand Berbasis UCD, PWA React 19, Android Tauri v2 & Supabase Realtime.",
+        badge: "Kelompok 9 · Program Studi Informatika",
+        camPos: [-3.8, 5.4, 12.6],
+        camLook: [-2.6, 1.3, 0],
+        type: "hero"
+      },
+      {
+        id: 2,
+        start: 8,
+        end: 16,
+        shortTitle: "2. BAB 1 — Konteks Masalah (Kasus 4)",
+        tag: "01 / BAB 1 · PENDAHULUAN",
+        title: "Jeda kuliah singkat, separuhnya habis untuk mengantre.",
+        points: [
+          { h: "Antrean Panjang & Waktu Tak Pasti", p: "Mahasiswa tidak tahu panjang antrean tiap stand maupun estimasi lama penyajian." },
+          { h: "Harga, Stok & Komposisi Tidak Transparan", p: "Harga kerap berubah, stok habis baru diketahui di kasir, dan komposisi bahan tidak tampil." },
+          { h: "Nomor Meja Acak & Friksi Multi-Stand", p: "Penjual bingung mencari meja; memesan lintas stand memaksa antre berulang." }
+        ],
+        camPos: [30.0, 6.0, 12.8],
+        camLook: [31.2, 1.3, 0],
+        type: "points"
+      },
+      {
+        id: 3,
+        start: 16,
+        end: 25,
+        shortTitle: "3. BAB 3 — 3 Persona Wawancara",
+        tag: "02 / BAB 3 · WAWANCARA PERSONAL KELOMPOK 9",
+        title: "Setiap Fitur Lahir dari Keluhan Nyata",
+        personas: [
+          {
+            name: "Arya (Mahasiswa Efisien)",
+            color: "#EA580C",
+            pain: "Harga, stok, antrean & catatan kurang jelas; pembayaran kurang fleksibel.",
+            sol: "Filter stok realtime, Midtrans QRIS/VA + Tunai, kolom catatan per item."
+          },
+          {
+            name: "Annis (Mahasiswa Teliti)",
+            color: "#16A34A",
+            pain: "Komposisi bahan & porsi tak tampil; foto beda asli; meja acak.",
+            sol: "Detail bahan & porsi, foto representatif, Scan QR Meja + fallback manual."
+          },
+          {
+            name: "Qonita (Hemat & Sibuk)",
+            color: "#D6B898",
+            pain: "Cari menu hemat/kenyang; antre lama saat buru-buru; harga sering diganti.",
+            sol: "Cari, urut termurah, estimasi 3–20 mnt, hitung ulang harga server (RPC)."
+          }
+        ],
+        camPos: [64.0, 4.8, 12.0],
+        camLook: [65.3, 1.5, 0],
+        type: "personas"
+      },
+      {
+        id: 4,
+        start: 25,
+        end: 33,
+        shortTitle: "4. BAB 2 — UCD & 5 Heuristik Nielsen",
+        tag: "03 / BAB 2 · LANDASAN TEORI IMK (ISO 9241-210 & NIELSEN)",
+        title: "5 Prinsip Heuristik pada Antarmuka SUKAntin",
+        heuristics: [
+          { h: "1. Visibility of System Status", p: "Indikator antrean aktif, estimasi 3–20 mnt, stepper realtime 4 tahap & cek token struk." },
+          { h: "2. Match System & Real World", p: "Bahasa Indonesia natural, ikon memasak, keranjang per stand (Kantin A–D)." },
+          { h: "3. User Control & Freedom", p: "Tombol kembali konsisten, Hapus Semua, atur kuantitas, edit catatan & favorit." },
+          { h: "4. Error Prevention", p: "Cadangan input nomor meja manual jika QR gagal, kunci menu Habis, hitung ulang harga server." },
+          { h: "5. Flexibility & Efficiency", p: "Keranjang multi-kantin otomatis pecah per stand, pencarian, filter & pengurutan." }
+        ],
+        camPos: [97.8, 4.6, 11.6],
+        camLook: [99.2, 1.8, 0],
+        type: "heuristics"
+      },
+      {
+        id: 5,
+        start: 33,
+        end: 41,
+        shortTitle: "5. BAB 3 — User Flow Dua Aktor",
+        tag: "04 / BAB 3 · USER FLOW DUA AKTOR",
+        title: "Sinkronisasi Realtime Pembeli ⇄ Penjual",
+        flows: [
+          {
+            role: "Pembeli (PWA / Android · Sesi Anonim)",
+            accent: "#EA580C",
+            steps: "Beranda & Scan QR → Pilih Stand & Filter → Keranjang Multi-Stand → Bayar Midtrans / Tunai → Pantau Status & Rating 5★"
+          },
+          {
+            role: "Penjual (Dashboard /penjual/ · Email & Sandi)",
+            accent: "#16A34A",
+            steps: "Login → Terima Order + Meja & Catatan → Proses → Siap Diambil → Lunas & Selesai → Toggle Stok & Laporan Harian"
+          }
+        ],
+        camPos: [131.6, 4.6, 12.6],
+        camLook: [133.2, 1.6, 0],
+        type: "flows"
+      },
+      {
+        id: 6,
+        start: 41,
+        end: 49,
+        shortTitle: "6. BAB 4 — Low-Fi ke High-Fi UI/UX",
+        tag: "05 / BAB 4 · PERANCANGAN LOW-FI KE HIGH-FI",
+        title: "Dari 5 Sketsa Kertas ke Antarmuka Mobile-First",
+        compare: [
+          {
+            label: "Low-Fidelity (5 Layar Sketsa)",
+            accent: "#D6B898",
+            text: "Beranda, Menu Stand, Keranjang + Pop-up Bayar, Status Pesanan (ikon panci & stepper), dan Rating 5★."
+          },
+          {
+            label: "High-Fidelity Figma & PWA",
+            accent: "#EA580C",
+            text: "Kantin A (★ 5.0 · Antrean 5 · Est. 20 mnt): Nasi Goreng Rp12.000 (5 mnt), Mie Goreng Rp10.000 (8 mnt), Bakso Sapi Rp13.000, Es Teh Manis Rp5.000 (3 mnt)."
+          }
+        ],
+        camPos: [165.8, 4.3, 11.4],
+        camLook: [167.2, 1.7, 0],
+        type: "compare"
+      },
+      {
+        id: 7,
+        start: 49,
+        end: 56,
+        shortTitle: "7. BAB 4 — Scan QR Meja & Multi-Kantin",
+        tag: "06 / BAB 4 · INOVASI UX KUNCI",
+        title: "Solusi Meja Acak & Transaksi Lintas Stand",
+        points: [
+          { h: "Scan QR Meja + Fallback Manual", p: "Kamera langsung mengunci nomor meja; cadangan input manual siap jika kamera ditolak." },
+          { h: "Keranjang Multi-Kantin", p: "Pesan lintas stand dalam satu keranjang, otomatis dipecah per stand saat checkout." },
+          { h: "Verifikasi Harga Server (RPC)", p: "Total harga dihitung ulang di backend Supabase agar bebas selisih harga." }
+        ],
+        camPos: [199.6, 4.0, 10.2],
+        camLook: [201.0, 1.4, 0],
+        type: "points"
+      },
+      {
+        id: 8,
+        start: 56,
+        end: 64,
+        shortTitle: "8. BAB 4 — Dashboard & Arsitektur Teknis",
+        tag: "07 / BAB 4 · IMPLEMENTASI EKOSISTEM PENUH",
+        title: "Bukan Sekadar Mockup: PWA, Android & Cloud",
+        stacks: [
+          { h: "React 19 + Vite (PWA)", p: "Direktori src/ (Pembeli) & penjual/ (Dashboard) + mode demo GitHub Pages." },
+          { h: "Tauri v2 (APK Android)", p: "Kompilasi otomatis APK debug & release melalui GitHub Actions." },
+          { h: "Supabase Cloud", p: "PostgreSQL + RLS, Realtime sync, Auth anonim & email, RPC harga server." },
+          { h: "Midtrans Snap + Tunai", p: "QRIS & Transfer VA via Edge Functions (midtrans-create & webhook) + guard tunai." }
+        ],
+        camPos: [233.2, 6.2, 13.0],
+        camLook: [234.8, 1.4, 0],
+        type: "stacks"
+      },
+      {
+        id: 9,
+        start: 64,
+        end: 72,
+        shortTitle: "9. BAB 5 — Penutup, Demo & Kelompok 9",
+        tag: "08 / BAB 5 · PENUTUP & DEMO LANGSUNG",
+        title: "Siap Diuji Langsung — Terima Kasih",
+        demoLines: [
+          "Pembeli (PWA Demo): soonover.github.io/SUKAntin/",
+          "Penjual (Dashboard): soonover.github.io/SUKAntin/penjual/",
+          "Repositori Terbuka: SoonOver / SUKAntin",
+          "Saran Pengembangan: Uji Usability SUS · Push Notification Siap Diambil · Estimasi Dapur Dinamis"
+        ],
+        credits: "Kabul Setia Putra (26106050072) · Muhammad Razka Fathaya Yusuf (26106050059) · Nariswari Azarine Ayudyaningrum (26106050071) · Daffa Arya Seta (26106050066) · Muhammad Ikmalul Farkhan (26106050085)",
+        camPos: [-6.0, 7.6, 15.8],
+        camLook: [-2.0, 1.2, 0],
+        type: "outro"
+      }
+    ];
+
+    // Global Playback State
+    let currentTime = 0;
+    let isPlaying = true;
+    let playbackSpeed = 1.0;
+    const speedOptions = [0.75, 1.0, 1.25];
+    let speedIndex = 1;
+    let activeSceneIndex = -1;
+    let lastFrameTimestamp = 0;
+
+    // Interactive subtle camera drag offset
+    let isDragging = false;
+    let prevMouse = { x: 0, y: 0 };
+    let dragOffset = { x: 0, y: 0 };
+
+    // Three.js Core
+    let scene, camera, renderer;
+    let emberParticles;
+    const textures = {};
+    const animRefs = {
+      heroPhone: null,
+      heroQR: null,
+      heroSteam: [],
+      iceCubes: [],
+      queueAlerts: [],
+      personaRings: [],
+      personaSpotlight: null,
+      astrolabeOuter: null,
+      astrolabeInner: null,
+      astrolabeCore: null,
+      heurEmblems: [],
+      flowCore: null,
+      flowRing: null,
+      flowCapsules: [],
+      wirePhone: null,
+      hifiPlates: [],
+      qrBeam: null,
+      qrScanLine: null,
+      qrCheck: null,
+      qrStars: [],
+      archCore: null,
+      archRing: null
+    };
+
+    /*************************************************************************
+     * 1. PROCEDURAL CANVAS TEXTURES (CRISP UI, QR, SIGNAGE, SKETCHES, TILES)
+     *************************************************************************/
+    function makeTex(canvas) {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = 8;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    function createPhoneHomeTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 1024;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FAF6F0";
+      ctx.fillRect(0, 0, 512, 1024);
+
+      // Status bar + Logo + Meja #12
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 36px sans-serif";
+      ctx.fillText("SUKAntin", 36, 105);
+      ctx.fillStyle = "#EA580C";
+      roundRect(ctx, 332, 72, 144, 46, 23);
+      ctx.fill();
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("Meja #12", 358, 102);
+
+      // Search bar
+      ctx.fillStyle = "#FFFFFF";
+      ctx.strokeStyle = "#E5DDD3";
+      ctx.lineWidth = 3;
+      roundRect(ctx, 36, 140, 440, 62, 18);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#9C8F84";
+      ctx.font = "22px sans-serif";
+      ctx.fillText("Cari menu makanan...", 64, 179);
+
+      // Terracotta Promo Banner
+      const grad = ctx.createLinearGradient(36, 224, 476, 364);
+      grad.addColorStop(0, "#EA580C");
+      grad.addColorStop(1, "#C2410C");
+      ctx.fillStyle = grad;
+      roundRect(ctx, 36, 224, 440, 148, 24);
+      ctx.fill();
+      ctx.fillStyle = "#FDBA74";
+      ctx.font = "bold 17px sans-serif";
+      ctx.fillText("MULTI-KANTIN REALTIME", 62, 266);
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 30px sans-serif";
+      ctx.fillText("Pesan 4 Stand Sekaligus", 62, 308);
+      ctx.font = "20px sans-serif";
+      ctx.fillText("Tanpa antre panjang di jam sibuk", 62, 344);
+
+      // 3 Quick Action Pills
+      const pills = [
+        { label: "Menu", bg: "#EA580C", fg: "#FAF6F0" },
+        { label: "Pesanan", bg: "#FFFFFF", fg: "#14110F" },
+        { label: "Scan QR", bg: "#14110F", fg: "#FAF6F0" }
+      ];
+      pills.forEach((p, i) => {
+        const px = 36 + i * 152;
+        ctx.fillStyle = p.bg;
+        roundRect(ctx, px, 396, 136, 56, 16);
+        ctx.fill();
+        ctx.fillStyle = p.fg;
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(p.label, px + 26, 431);
+      });
+
+      // Section Header
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 24px sans-serif";
+      ctx.fillText("Pilih Stand Kantin", 36, 496);
+
+      // 2x2 Kantin Cards
+      const stands = [
+        { name: "Kantin A", meta: "★ 5.0 · 5 antrean", col: "#EA580C" },
+        { name: "Kantin B", meta: "★ 4.9 · 2 antrean", col: "#16A34A" },
+        { name: "Kantin C", meta: "★ 4.8 · 3 antrean", col: "#D97706" },
+        { name: "Kantin D", meta: "★ 4.9 · 1 antrean", col: "#0D9488" }
+      ];
+      stands.forEach((st, i) => {
+        const colIdx = i % 2;
+        const rowIdx = Math.floor(i / 2);
+        const cx = 36 + colIdx * 228;
+        const cy = 520 + rowIdx * 224;
+        ctx.fillStyle = "#FFFFFF";
+        roundRect(ctx, cx, cy, 212, 204, 20);
+        ctx.fill();
+        // Top photo block
+        ctx.fillStyle = st.col;
+        roundRect(ctx, cx + 10, cy + 10, 192, 108, 14);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.22)";
+        ctx.fillRect(cx + 10, cy + 10, 192, 34);
+        ctx.fillStyle = "#14110F";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(st.name, cx + 18, cy + 150);
+        ctx.fillStyle = "#EA580C";
+        ctx.font = "bold 17px sans-serif";
+        ctx.fillText(st.meta, cx + 18, cy + 182);
+      });
+
+      return makeTex(c);
+    }
+
+    function createPhoneMenuTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 1024;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FAF6F0";
+      ctx.fillRect(0, 0, 512, 1024);
+
+      // Dark Top Banner
+      ctx.fillStyle = "#1C1714";
+      ctx.fillRect(0, 0, 512, 220);
+      ctx.fillStyle = "#FDBA74";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("← Kembali", 32, 84);
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 36px sans-serif";
+      ctx.fillText("Kantin A · Nusantara", 32, 142);
+      ctx.fillStyle = "#86EFAC";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("★ 5.0 · Antrean: 5 org · Est. 20 mnt", 32, 184);
+
+      // Filter pills
+      ["Semua", "Tersedia", "Termurah"].forEach((lbl, i) => {
+        ctx.fillStyle = i === 0 ? "#EA580C" : "#FFFFFF";
+        roundRect(ctx, 32 + i * 148, 244, 134, 48, 24);
+        ctx.fill();
+        ctx.fillStyle = i === 0 ? "#FAF6F0" : "#14110F";
+        ctx.font = "bold 19px sans-serif";
+        ctx.fillText(lbl, 58 + i * 148, 275);
+      });
+
+      // Menu Items
+      const items = [
+        { name: "Nasi Goreng Spesial", sub: "Telur & ayam · Est. 5 mnt", price: "Rp12.000", col: "#D97706" },
+        { name: "Mie Goreng Jawa", sub: "Bumbu khas · Est. 8 mnt", price: "Rp10.000", col: "#EA580C" },
+        { name: "Bakso Sapi Kuah", sub: "5 bakso + mie · Est. 6 mnt", price: "Rp13.000", col: "#92400E" },
+        { name: "Es Teh Manis", sub: "Gelas dingin · Est. 3 mnt", price: "Rp5.000", col: "#B45309" }
+      ];
+      items.forEach((it, i) => {
+        const y = 318 + i * 144;
+        ctx.fillStyle = "#FFFFFF";
+        roundRect(ctx, 32, y, 448, 126, 20);
+        ctx.fill();
+        ctx.fillStyle = it.col;
+        roundRect(ctx, 48, y + 18, 90, 90, 16);
+        ctx.fill();
+        ctx.fillStyle = "#14110F";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(it.name, 156, y + 48);
+        ctx.fillStyle = "#78716C";
+        ctx.font = "17px sans-serif";
+        ctx.fillText(it.sub, 156, y + 76);
+        ctx.fillStyle = "#EA580C";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(it.price, 156, y + 108);
+        // Plus button
+        ctx.fillStyle = "#EA580C";
+        ctx.beginPath();
+        ctx.arc(438, y + 63, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#FAF6F0";
+        ctx.font = "bold 28px sans-serif";
+        ctx.fillText("+", 429, y + 72);
+      });
+
+      // Bottom Orange Cart CTA
+      ctx.fillStyle = "#EA580C";
+      roundRect(ctx, 32, 916, 448, 72, 20);
+      ctx.fill();
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("Lihat Keranjang (3 Item) · Rp27.000", 66, 960);
+
+      return makeTex(c);
+    }
+
+    function createPhoneCartTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 1024;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FAF6F0";
+      ctx.fillRect(0, 0, 512, 1024);
+
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 30px sans-serif";
+      ctx.fillText("← Keranjang", 32, 102);
+      ctx.fillStyle = "#DC2626";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("Hapus Semua", 350, 100);
+
+      // Stand A Card
+      ctx.fillStyle = "#FFFFFF";
+      roundRect(ctx, 32, 136, 448, 178, 22);
+      ctx.fill();
+      ctx.fillStyle = "#EA580C";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("STAND: KANTIN A", 54, 174);
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 23px sans-serif";
+      ctx.fillText("Nasi Goreng Spesial × 1", 54, 214);
+      ctx.fillText("Rp12.000", 360, 214);
+      ctx.fillStyle = "#F5EFE6";
+      roundRect(ctx, 54, 236, 404, 54, 12);
+      ctx.fill();
+      ctx.fillStyle = "#57534E";
+      ctx.font = "18px sans-serif";
+      ctx.fillText("Catatan: Tidak pedas, tanpa acar", 70, 270);
+
+      // Stand B Card
+      ctx.fillStyle = "#FFFFFF";
+      roundRect(ctx, 32, 336, 448, 178, 22);
+      ctx.fill();
+      ctx.fillStyle = "#16A34A";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("STAND: KANTIN B", 54, 374);
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 23px sans-serif";
+      ctx.fillText("Es Teh Manis × 2", 54, 414);
+      ctx.fillText("Rp10.000", 360, 414);
+      ctx.fillStyle = "#F5EFE6";
+      roundRect(ctx, 54, 436, 404, 54, 12);
+      ctx.fill();
+      ctx.fillStyle = "#57534E";
+      ctx.font = "18px sans-serif";
+      ctx.fillText("Catatan: Es sedikit saja", 70, 470);
+
+      // Meja #12 QR Badge
+      ctx.fillStyle = "#DCFCE7";
+      ctx.strokeStyle = "#16A34A";
+      ctx.lineWidth = 3;
+      roundRect(ctx, 32, 542, 448, 68, 18);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#15803D";
+      ctx.font = "bold 21px sans-serif";
+      ctx.fillText("Lokasi: Meja #12 (QR Terverifikasi ✓)", 64, 584);
+
+      // Payment Methods
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("Metode Pembayaran", 32, 658);
+      ctx.fillStyle = "#FFF7ED";
+      ctx.strokeStyle = "#EA580C";
+      roundRect(ctx, 32, 678, 214, 102, 18);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#EA580C";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("QRIS / VA", 84, 722);
+      ctx.fillStyle = "#78716C";
+      ctx.font = "17px sans-serif";
+      ctx.fillText("Midtrans Snap", 76, 754);
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.strokeStyle = "#D6D3D1";
+      roundRect(ctx, 266, 678, 214, 102, 18);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("Tunai", 342, 722);
+      ctx.fillStyle = "#78716C";
+      ctx.font = "17px sans-serif";
+      ctx.fillText("Bayar di Kasir", 316, 754);
+
+      // Total + CTA
+      ctx.fillStyle = "#57534E";
+      ctx.font = "20px sans-serif";
+      ctx.fillText("Total (Verifikasi Server)", 32, 856);
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 30px sans-serif";
+      ctx.fillText("Rp22.000", 336, 858);
+
+      ctx.fillStyle = "#EA580C";
+      roundRect(ctx, 32, 896, 448, 78, 22);
+      ctx.fill();
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 25px sans-serif";
+      ctx.fillText("Pesan Sekarang →", 142, 944);
+
+      return makeTex(c);
+    }
+
+    function createVendorTabletTexture() {
+      const c = document.createElement("canvas");
+      c.width = 1024; c.height = 680;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FAF6F0";
+      ctx.fillRect(0, 0, 1024, 680);
+
+      // Top Dark Bar
+      ctx.fillStyle = "#14110F";
+      ctx.fillRect(0, 0, 1024, 86);
+      ctx.fillStyle = "#EA580C";
+      roundRect(ctx, 28, 20, 210, 46, 12);
+      ctx.fill();
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("SUKAntin PENJUAL", 42, 50);
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("Dashboard Kantin A — Nusantara", 264, 51);
+      ctx.fillStyle = "#86EFAC";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("● Supabase Realtime Aktif", 760, 50);
+
+      // 4 KPI Cards
+      const kpis = [
+        { lbl: "NILAI PESANAN HARI INI", val: "Rp1.285.000", col: "#14110F" },
+        { lbl: "UANG DITERIMA (LUNAS)", val: "Rp1.190.000", col: "#16A34A" },
+        { lbl: "ANTREAN AKTIF", val: "5 Pesanan", col: "#EA580C" },
+        { lbl: "STOK MENU", val: "11 / 12 Ada", col: "#14110F" }
+      ];
+      kpis.forEach((k, i) => {
+        const kx = 28 + i * 246;
+        ctx.fillStyle = "#FFFFFF";
+        roundRect(ctx, kx, 110, 230, 112, 16);
+        ctx.fill();
+        ctx.fillStyle = "#78716C";
+        ctx.font = "bold 13px sans-serif";
+        ctx.fillText(k.lbl, kx + 18, 142);
+        ctx.fillStyle = k.col;
+        ctx.font = "bold 28px sans-serif";
+        ctx.fillText(k.val, kx + 18, 190);
+      });
+
+      // Left Column: Realtime Orders
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("Antrean Pesanan Masuk (Realtime)", 28, 266);
+
+      const orders = [
+        { id: "#SK-089 · Meja #12", badge: "QRIS LUNAS", item: "1× Nasi Goreng Spesial · Tidak pedas", btn: "Proses →", btnCol: "#EA580C" },
+        { id: "#SK-088 · Meja #05", badge: "TUNAI KASIR", item: "1× Bakso Sapi, 1× Mie Goreng", btn: "Siap Diambil ✓", btnCol: "#16A34A" },
+        { id: "#SK-087 · Meja #09", badge: "VA MIDTRANS", item: "2× Nasi Goreng Spesial", btn: "Selesai", btnCol: "#14110F" }
+      ];
+      orders.forEach((o, i) => {
+        const oy = 286 + i * 124;
+        ctx.fillStyle = "#FFFFFF";
+        roundRect(ctx, 28, oy, 590, 108, 16);
+        ctx.fill();
+        ctx.fillStyle = "#14110F";
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(o.id, 48, oy + 40);
+        ctx.fillStyle = "#16A34A";
+        ctx.font = "bold 14px sans-serif";
+        ctx.fillText(o.badge, 268, oy + 38);
+        ctx.fillStyle = "#57534E";
+        ctx.font = "17px sans-serif";
+        ctx.fillText(o.item, 48, oy + 78);
+        ctx.fillStyle = o.btnCol;
+        roundRect(ctx, 456, oy + 30, 144, 48, 12);
+        ctx.fill();
+        ctx.fillStyle = "#FAF6F0";
+        ctx.font = "bold 16px sans-serif";
+        ctx.fillText(o.btn, 474, oy + 60);
+      });
+
+      // Right Column: Stock Toggles
+      ctx.fillStyle = "#FFFFFF";
+      roundRect(ctx, 640, 246, 356, 396, 18);
+      ctx.fill();
+      ctx.fillStyle = "#14110F";
+      ctx.font = "bold 21px sans-serif";
+      ctx.fillText("Kontrol Stok Menu Instan", 662, 286);
+
+      const stocks = [
+        { name: "Nasi Goreng", ok: true },
+        { name: "Mie Goreng", ok: true },
+        { name: "Bakso Sapi", ok: true },
+        { name: "Soto Ayam", ok: false }
+      ];
+      stocks.forEach((st, i) => {
+        const sy = 316 + i * 78;
+        ctx.fillStyle = "#14110F";
+        ctx.font = "bold 18px sans-serif";
+        ctx.fillText(st.name, 662, sy + 32);
+        ctx.fillStyle = st.ok ? "#16A34A" : "#DC2626";
+        roundRect(ctx, 856, sy + 6, 118, 40, 20);
+        ctx.fill();
+        ctx.fillStyle = "#FAF6F0";
+        ctx.font = "bold 14px sans-serif";
+        ctx.fillText(st.ok ? "TERSEDIA" : "HABIS", st.ok ? 876 : 890, sy + 31);
+      });
+
+      return makeTex(c);
+    }
+
+    function createSketchPaperTexture(screenTitle) {
+      const c = document.createElement("canvas");
+      c.width = 384; c.height = 512;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#F5EFE6";
+      ctx.fillRect(0, 0, 384, 512);
+      // Blueprint grid lines
+      ctx.strokeStyle = "rgba(140, 98, 57, 0.14)";
+      ctx.lineWidth = 1;
+      for (let x = 0; x < 384; x += 24) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
+      }
+      for (let y = 0; y < 512; y += 24) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(384, y); ctx.stroke();
+      }
+      // Hand-drawn ink wireframe
+      ctx.strokeStyle = "#292524";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(36, 62, 312, 400);
+      ctx.fillStyle = "#EA580C";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText("SKETSA: " + screenTitle, 36, 42);
+      // Wireframe boxes & X placeholders
+      ctx.strokeRect(56, 86, 272, 74);
+      ctx.beginPath();
+      ctx.moveTo(56, 86); ctx.lineTo(328, 160);
+      ctx.moveTo(328, 86); ctx.lineTo(56, 160);
+      ctx.stroke();
+      for (let i = 0; i < 3; i++) {
+        const y = 186 + i * 82;
+        ctx.strokeRect(56, y, 68, 62);
+        ctx.beginPath();
+        ctx.moveTo(142, y + 18); ctx.lineTo(308, y + 18);
+        ctx.moveTo(142, y + 40); ctx.lineTo(256, y + 40);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#57534E";
+      ctx.font = "15px monospace";
+      ctx.fillText("Kelompok 9 · Low-Fi Wireframe", 56, 488);
+      return makeTex(c);
+    }
+
+    function createQRTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 600;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FAF6F0";
+      ctx.fillRect(0, 0, 512, 600);
+
+      // Deterministic crisp QR Matrix
+      const size = 15;
+      const cell = 26;
+      const ox = (512 - size * cell) / 2;
+      const oy = 48;
+      ctx.fillStyle = "#14110F";
+
+      function drawFinder(fx, fy) {
+        ctx.fillRect(ox + fx * cell, oy + fy * cell, 5 * cell, 5 * cell);
+        ctx.fillStyle = "#FAF6F0";
+        ctx.fillRect(ox + (fx + 1) * cell, oy + (fy + 1) * cell, 3 * cell, 3 * cell);
+        ctx.fillStyle = "#14110F";
+        ctx.fillRect(ox + (fx + 2) * cell, oy + (fy + 2) * cell, cell, cell);
+      }
+      drawFinder(0, 0);
+      drawFinder(size - 5, 0);
+      drawFinder(0, size - 5);
+
+      for (let r = 0; r < size; r++) {
+        for (let col = 0; col < size; col++) {
+          const inTL = r < 6 && col < 6;
+          const inTR = r < 6 && col >= size - 6;
+          const inBL = r >= size - 6 && col < 6;
+          if (inTL || inTR || inBL) continue;
+          if (((r * 7 + col * 13 + r * col) % 3) === 0) {
+            ctx.fillRect(ox + col * cell, oy + r * cell, cell - 2, cell - 2);
+          }
+        }
+      }
+
+      // Label underneath
+      ctx.fillStyle = "#EA580C";
+      roundRect(ctx, 116, 486, 280, 68, 18);
+      ctx.fill();
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 34px sans-serif";
+      ctx.fillText("MEJA #12", 174, 532);
+
+      return makeTex(c);
+    }
+
+    function createAwningStripeTexture(col1, col2) {
+      const c = document.createElement("canvas");
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext("2d");
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i % 2 === 0 ? col1 : col2;
+        ctx.fillRect(i * 32, 0, 32, 256);
+      }
+      const t = makeTex(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      return t;
+    }
+
+    function createStallSignTexture(name, sub) {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 140;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#1E1916";
+      ctx.fillRect(0, 0, 512, 140);
+      ctx.strokeStyle = "#FDBA74";
+      ctx.lineWidth = 8;
+      ctx.strokeRect(10, 10, 492, 120);
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 48px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(name, 256, 72);
+      ctx.fillStyle = "#FDBA74";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText(sub, 256, 110);
+      return makeTex(c);
+    }
+
+    function createMidtransCardTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 320;
+      const ctx = c.getContext("2d");
+      const grad = ctx.createLinearGradient(0, 0, 512, 320);
+      grad.addColorStop(0, "#EA580C");
+      grad.addColorStop(0.55, "#9A3412");
+      grad.addColorStop(1, "#1C1917");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 320);
+
+      // Gold EMV Chip
+      ctx.fillStyle = "#FBBF24";
+      roundRect(ctx, 44, 106, 74, 56, 10);
+      ctx.fill();
+      ctx.strokeStyle = "#92400E";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(56, 118, 50, 32);
+
+      // Contactless Waves
+      ctx.strokeStyle = "#FAF6F0";
+      ctx.lineWidth = 4;
+      for (let i = 1; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.arc(430, 82, i * 14, -0.7, 0.7);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = "#FDBA74";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("PAYMENT GATEWAY", 44, 58);
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 32px sans-serif";
+      ctx.fillText("QRIS · VA · MIDTRANS", 44, 240);
+      ctx.fillStyle = "#86EFAC";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("SUKAntin Snap & Webhook Verified", 44, 278);
+
+      return makeTex(c);
+    }
+
+    function createTileFloorTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 512;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#2A2420";
+      ctx.fillRect(0, 0, 512, 512);
+      ctx.strokeStyle = "rgba(214, 184, 152, 0.14)";
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 512; i += 64) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+      }
+      const t = makeTex(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(3, 3);
+      return t;
+    }
+
+    function initTextures() {
+      textures.phoneHome = createPhoneHomeTexture();
+      textures.phoneMenu = createPhoneMenuTexture();
+      textures.phoneCart = createPhoneCartTexture();
+      textures.vendorTab = createVendorTabletTexture();
+      textures.qr = createQRTexture();
+      textures.midtrans = createMidtransCardTexture();
+      textures.tile = createTileFloorTexture();
+      textures.awningOrange = createAwningStripeTexture("#EA580C", "#FAF6F0");
+      textures.awningGreen = createAwningStripeTexture("#16A34A", "#FAF6F0");
+      textures.awningAmber = createAwningStripeTexture("#D97706", "#FAF6F0");
+      textures.awningTeal = createAwningStripeTexture("#0D9488", "#FAF6F0");
+      textures.sketch1 = createSketchPaperTexture("BERANDA");
+      textures.sketch2 = createSketchPaperTexture("MENU STAND");
+      textures.sketch3 = createSketchPaperTexture("KERANJANG");
+    }
+
+    /*************************************************************************
+     * 2. MATERIAL HELPERS & STUDIO ENVIRONMENT (PMREM)
+     *************************************************************************/
+    function stdMat(color, opts = {}) {
+      return new THREE.MeshStandardMaterial({
+        color,
+        roughness: opts.roughness !== undefined ? opts.roughness : 0.45,
+        metalness: opts.metalness !== undefined ? opts.metalness : 0.12,
+        flatShading: !!opts.flatShading,
+        emissive: opts.emissive || 0x000000,
+        emissiveIntensity: opts.emissiveIntensity || 0,
+        map: opts.map || null,
+        transparent: !!opts.transparent,
+        opacity: opts.opacity !== undefined ? opts.opacity : 1,
+        wireframe: !!opts.wireframe
+      });
+    }
+
+    function glassMat(color = 0xFFFFFF, opacity = 0.28) {
+      return new THREE.MeshPhysicalMaterial({
+        color,
+        roughness: 0.08,
+        metalness: 0.05,
+        transparent: true,
+        opacity,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08
+      });
+    }
+
+    function setupStudioEnv() {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x1A1613);
+
+      // Warm overhead softbox
+      const topPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xFFF2E2, side: THREE.DoubleSide })
+      );
+      topPanel.position.set(0, 8, 0);
+      topPanel.rotation.x = Math.PI / 2;
+      envScene.add(topPanel);
+
+      // Terracotta warm side bounce
+      const leftPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 8),
+        new THREE.MeshBasicMaterial({ color: 0xEA580C, side: THREE.DoubleSide })
+      );
+      leftPanel.position.set(-10, 2, 0);
+      leftPanel.rotation.y = Math.PI / 2;
+      envScene.add(leftPanel);
+
+      // Cool emerald/sky rim panel
+      const rightPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 8),
+        new THREE.MeshBasicMaterial({ color: 0x6EE7B7, side: THREE.DoubleSide })
+      );
+      rightPanel.position.set(10, 3, -2);
+      rightPanel.rotation.y = -Math.PI / 2;
+      envScene.add(rightPanel);
+
+      scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+      pmrem.dispose();
+    }
+
+    function enableShadows(obj) {
+      obj.traverse(child => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+      return obj;
+    }
+
+    /*************************************************************************
+     * 3. HIGH-DETAIL PROCEDURAL 3D MODEL BUILDERS
+     *************************************************************************/
+
+    // Rounded rectangle THREE.Shape helper
+    function createRoundedRectShape(w, h, r) {
+      const s = new THREE.Shape();
+      const x = -w / 2, y = -h / 2;
+      s.moveTo(x + r, y);
+      s.lineTo(x + w - r, y);
+      s.quadraticCurveTo(x + w, y, x + w, y + r);
+      s.lineTo(x + w, y + h - r);
+      s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      s.lineTo(x + r, y + h);
+      s.quadraticCurveTo(x, y + h, x, y + h - r);
+      s.lineTo(x, y + r);
+      s.quadraticCurveTo(x, y, x + r, y);
+      return s;
+    }
+
+    // A. DETAILED CANTEEN STALL (Vitrine, Pendant Lamps, Stools, Condiments, Striped Awning, Sign)
+    function buildDetailedStall(name, sub, awningTex, accentHex = 0xEA580C, scale = 1) {
+      const g = new THREE.Group();
+
+      // Stepped stone plinth
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 1.9), stdMat(0x3B322C, { roughness: 0.7 }));
+      plinth.position.y = 0.08;
+      g.add(plinth);
+
+      // Wooden counter body
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.9, 1.45), stdMat(0x7C5332, { roughness: 0.55 }));
+      counter.position.y = 0.61;
+      g.add(counter);
+
+      // Beveled marble/sandstone counter top ledge
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.12, 1.62), stdMat(0xE7D7C1, { roughness: 0.3 }));
+      ledge.position.y = 1.1;
+      g.add(ledge);
+
+      // Rear wall + warm glowing interior backdrop
+      const backWall = new THREE.Mesh(new THREE.BoxGeometry(2.34, 1.6, 0.16), stdMat(0x2D2520, { roughness: 0.6 }));
+      backWall.position.set(0, 1.9, -0.68);
+      g.add(backWall);
+
+      const innerGlow = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.05, 1.15),
+        stdMat(0xFDE68A, { emissive: 0xF59E0B, emissiveIntensity: 0.55 })
+      );
+      innerGlow.position.set(0, 1.75, -0.59);
+      g.add(innerGlow);
+
+      // Side pillars
+      const pillarGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.55, 8);
+      const pillarMat = stdMat(0x26201C, { metalness: 0.6, roughness: 0.3 });
+      [-1.08, 1.08].forEach(px => {
+        const p = new THREE.Mesh(pillarGeo, pillarMat);
+        p.position.set(px, 1.88, 0.66);
+        g.add(p);
+      });
+
+      // 2 Hanging warm pendant cone lamps
+      [-0.55, 0.55].forEach(lx => {
+        const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.35, 6), pillarMat);
+        cord.position.set(lx, 2.45, 0.15);
+        g.add(cord);
+        const shade = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.16, 10), stdMat(accentHex, { roughness: 0.35 }));
+        shade.position.set(lx, 2.25, 0.15);
+        g.add(shade);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), stdMat(0xFEF3C7, { emissive: 0xFBBF24, emissiveIntensity: 1.4 }));
+        bulb.position.set(lx, 2.16, 0.15);
+        g.add(bulb);
+      });
+
+      // Transparent glass food display vitrine + 3 colorful food trays inside
+      const vitrine = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.44, 0.52), glassMat(0xFFFFFF, 0.25));
+      vitrine.position.set(-0.42, 1.38, 0.38);
+      g.add(vitrine);
+      const trayCols = [0xEA580C, 0x16A34A, 0xF59E0B];
+      trayCols.forEach((tc, idx) => {
+        const tray = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.34), stdMat(tc, { roughness: 0.4 }));
+        tray.position.set(-0.76 + idx * 0.34, 1.22, 0.38);
+        g.add(tray);
+      });
+
+      // Condiment bottles (Red sambal + Dark soy sauce) + Napkin holder
+      const sambal = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.22, 8), stdMat(0xDC2626, { roughness: 0.3 }));
+      sambal.position.set(0.55, 1.27, 0.42);
+      g.add(sambal);
+      const kecap = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.24, 8), stdMat(0x1C1917, { roughness: 0.2 }));
+      kecap.position.set(0.68, 1.28, 0.42);
+      g.add(kecap);
+      const napkin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.1), stdMat(0xFAF6F0, { roughness: 0.6 }));
+      napkin.position.set(0.86, 1.23, 0.42);
+      g.add(napkin);
+
+      // Sloped striped awning roof
+      const awning = new THREE.Mesh(
+        new THREE.BoxGeometry(2.65, 0.12, 2.05),
+        stdMat(0xFFFFFF, { map: awningTex, roughness: 0.55 })
+      );
+      awning.position.set(0, 2.72, 0.08);
+      awning.rotation.x = 0.16;
+      g.add(awning);
+
+      // Illuminated Top Signboard
+      const signTex = createStallSignTexture(name, sub);
+      const signBoard = new THREE.Mesh(
+        new THREE.BoxGeometry(1.75, 0.48, 0.1),
+        [
+          stdMat(0x1E1916), stdMat(0x1E1916), stdMat(0x1E1916), stdMat(0x1E1916),
+          stdMat(0xFFFFFF, { map: signTex, emissive: 0xFFFFFF, emissiveMap: signTex, emissiveIntensity: 0.25 }),
+          stdMat(0x1E1916)
+        ]
+      );
+      signBoard.position.set(0, 3.1, 0.45);
+      g.add(signBoard);
+
+      // 3 Miniature 4-legged wooden round stools in front
+      [-0.75, 0, 0.75].forEach(sx => {
+        const stool = new THREE.Group();
+        const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.06, 12), stdMat(0xB47B48, { roughness: 0.45 }));
+        seat.position.y = 0.52;
+        stool.add(seat);
+        const legGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.52, 6);
+        const legMat = stdMat(0x3B322C, { metalness: 0.5 });
+        [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.1], [0.1, 0.1]].forEach(([lx, lz]) => {
+          const l = new THREE.Mesh(legGeo, legMat);
+          l.position.set(lx, 0.26, lz);
+          stool.add(l);
+        });
+        stool.position.set(sx, 0.08, 1.15);
+        g.add(stool);
+      });
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // B. DETAILED NASI GORENG BOWL (Lathe ceramic bowl, chili/scallion bits, sunny-side egg, cucumber, kerupuk, chopsticks)
+    function buildDetailedNasiGoreng(scale = 1) {
+      const g = new THREE.Group();
+
+      // LatheGeometry glazed ceramic bowl
+      const pts = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.38, 0.0),
+        new THREE.Vector2(0.42, 0.1),
+        new THREE.Vector2(0.66, 0.34),
+        new THREE.Vector2(0.74, 0.52),
+        new THREE.Vector2(0.69, 0.52),
+        new THREE.Vector2(0.58, 0.28),
+        new THREE.Vector2(0.0, 0.22)
+      ];
+      const bowl = new THREE.Mesh(new THREE.LatheGeometry(pts, 20), stdMat(0xFAF6F0, { roughness: 0.18, metalness: 0.05 }));
+      g.add(bowl);
+
+      // Terracotta rim accent ring
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.715, 0.022, 8, 24), stdMat(0xEA580C, { roughness: 0.25 }));
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.51;
+      g.add(rim);
+
+      // Golden-brown fried rice mound
+      const rice = new THREE.Mesh(new THREE.SphereGeometry(0.56, 14, 10), stdMat(0xC27829, { roughness: 0.78, flatShading: true }));
+      rice.scale.set(1.08, 0.52, 1.08);
+      rice.position.y = 0.44;
+      g.add(rice);
+
+      // Chili bits & scallion rings
+      const chiliMat = stdMat(0xDC2626, { roughness: 0.4 });
+      const scallionMat = stdMat(0x16A34A, { roughness: 0.5 });
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2;
+        const rad = 0.22 + (i % 3) * 0.12;
+        const bit = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.03, 0.05), i % 2 === 0 ? chiliMat : scallionMat);
+        bit.position.set(Math.cos(ang) * rad, 0.64 + (i % 2) * 0.04, Math.sin(ang) * rad);
+        bit.rotation.set(0.3, ang, 0.2);
+        g.add(bit);
+      }
+
+      // Sunny-side-up fried egg
+      const eggWhite = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.06, 14), stdMat(0xFFFBEB, { roughness: 0.25 }));
+      eggWhite.position.set(0.06, 0.71, 0.04);
+      g.add(eggWhite);
+      const yolk = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), stdMat(0xF59E0B, { roughness: 0.15 }));
+      yolk.scale.set(1, 0.65, 1);
+      yolk.position.set(0.08, 0.76, 0.04);
+      g.add(yolk);
+
+      // 3 Cucumber slices
+      const cucMat = stdMat(0x22C55E, { roughness: 0.35 });
+      [[-0.36, 0.56, 0.25], [-0.42, 0.56, 0.05], [-0.34, 0.56, -0.15]].forEach(([cx, cy, cz]) => {
+        const c = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 12), cucMat);
+        c.position.set(cx, cy, cz);
+        c.rotation.z = 0.35;
+        g.add(c);
+      });
+
+      // 2 Curled kerupuk crackers
+      const kerupukMat = stdMat(0xFDE68A, { roughness: 0.65 });
+      [0.34, 0.45].forEach((kx, i) => {
+        const k = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.035, 6, 10, Math.PI * 1.4), kerupukMat);
+        k.position.set(kx, 0.62, -0.22 + i * 0.18);
+        k.rotation.set(0.6, i * 0.8, 0.3);
+        g.add(k);
+      });
+
+      // Pair of tapered wooden chopsticks resting across rim
+      const stickGeo = new THREE.CylinderGeometry(0.012, 0.024, 1.75, 8);
+      const stickMat = stdMat(0x78350F, { roughness: 0.45 });
+      [-0.06, 0.06].forEach(sz => {
+        const st = new THREE.Mesh(stickGeo, stickMat);
+        st.rotation.z = Math.PI / 2;
+        st.rotation.y = 0.15;
+        st.position.set(0.15, 0.56, 0.48 + sz);
+        g.add(st);
+      });
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // C. DETAILED BAKSO BOWL (Broth, 5 meatballs, noodle arcs, greens, ceramic spoon)
+    function buildDetailedBaksoBowl(scale = 1) {
+      const g = new THREE.Group();
+      const pts = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.36, 0.0),
+        new THREE.Vector2(0.68, 0.48),
+        new THREE.Vector2(0.63, 0.48),
+        new THREE.Vector2(0.45, 0.16),
+        new THREE.Vector2(0.0, 0.15)
+      ];
+      g.add(new THREE.Mesh(new THREE.LatheGeometry(pts, 20), stdMat(0x292524, { roughness: 0.25 })));
+
+      // Translucent amber-gold broth surface
+      const broth = new THREE.Mesh(new THREE.CylinderGeometry(0.61, 0.56, 0.06, 18), glassMat(0xB45309, 0.78));
+      broth.position.y = 0.41;
+      g.add(broth);
+
+      // 5 Meatballs
+      const meatMat = stdMat(0x78716C, { roughness: 0.65, flatShading: true });
+      [[-0.22, 0.46, 0.15], [0.22, 0.46, 0.12], [0, 0.48, -0.18], [-0.15, 0.46, -0.22], [0.18, 0.45, -0.12]].forEach(([bx, by, bz]) => {
+        const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 1), meatMat);
+        b.position.set(bx, by, bz);
+        g.add(b);
+      });
+
+      // Yellow noodle arcs
+      const noodleMat = stdMat(0xFACC15, { roughness: 0.5 });
+      for (let i = 0; i < 4; i++) {
+        const arc = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.022, 6, 12, Math.PI), noodleMat);
+        arc.position.set(-0.1 + i * 0.08, 0.44, 0.12 - i * 0.06);
+        arc.rotation.set(Math.PI / 2, 0, i * 0.9);
+        g.add(arc);
+      }
+
+      // White ceramic soup spoon resting inside
+      const spoon = new THREE.Group();
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.65, 0.02), stdMat(0xFAF6F0, { roughness: 0.15 }));
+      handle.position.y = 0.32;
+      spoon.add(handle);
+      spoon.position.set(0.35, 0.36, 0.22);
+      spoon.rotation.set(0.3, 0, -0.55);
+      g.add(spoon);
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // D. DETAILED ICED TEA GLASS (Glass tumbler, amber liquid, bobbing ice cubes, lemon wedge, bent straw)
+    function buildDetailedIcedTea(scale = 1) {
+      const g = new THREE.Group();
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.25, 0.92, 10), glassMat(0xFFFFFF, 0.3));
+      glass.position.y = 0.46;
+      g.add(glass);
+
+      const liquid = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.23, 0.72, 10), glassMat(0xB45309, 0.85));
+      liquid.position.y = 0.39;
+      g.add(liquid);
+
+      // 4 Ice cubes gently bobbing
+      const iceMat = glassMat(0xE0F2FE, 0.65);
+      [[-0.08, 0.66, 0.06], [0.09, 0.68, -0.05], [-0.04, 0.62, -0.09], [0.06, 0.64, 0.09]].forEach(([ix, iy, iz], idx) => {
+        const ice = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), iceMat);
+        ice.position.set(ix, iy, iz);
+        ice.rotation.set(idx, idx * 0.7, 0.4);
+        g.add(ice);
+        animRefs.iceCubes.push({ mesh: ice, baseY: iy, phase: idx * 1.4 });
+      });
+
+      // Lemon wheel wedge on rim
+      const lemon = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.04, 12), stdMat(0xFACC15, { roughness: 0.4 }));
+      lemon.position.set(0.3, 0.9, 0);
+      lemon.rotation.x = Math.PI / 2;
+      lemon.rotation.z = -0.35;
+      g.add(lemon);
+
+      // Bent drinking straw
+      const strawCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.08, 0.12, 0),
+        new THREE.Vector3(0.04, 0.96, 0),
+        new THREE.Vector3(0.24, 1.15, 0)
+      ]);
+      const straw = new THREE.Mesh(new THREE.TubeGeometry(strawCurve, 16, 0.025, 8, false), stdMat(0xEA580C, { roughness: 0.3 }));
+      g.add(straw);
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // E. DETAILED BEVELED SMARTPHONE (ExtrudeGeometry body, buttons, 3-lens camera island, Dynamic Island, crisp UI screen)
+    function buildDetailedSmartphone(screenTex, wireframeMode = false, scale = 1) {
+      const g = new THREE.Group();
+      const shape = createRoundedRectShape(1.36, 2.72, 0.18);
+      const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 0.11,
+        bevelEnabled: true,
+        bevelSegments: 3,
+        steps: 1,
+        bevelSize: 0.025,
+        bevelThickness: 0.025
+      });
+      extrudeGeo.center();
+
+      const bodyMat = wireframeMode
+        ? stdMat(0xFDBA74, { wireframe: true, emissive: 0xEA580C, emissiveIntensity: 0.35 })
+        : stdMat(0x26211E, { metalness: 0.72, roughness: 0.28 });
+      g.add(new THREE.Mesh(extrudeGeo, bodyMat));
+
+      if (!wireframeMode) {
+        // Side buttons
+        const btnMat = stdMat(0x57534E, { metalness: 0.8, roughness: 0.25 });
+        const pwr = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.26, 0.04), btnMat);
+        pwr.position.set(0.71, 0.35, 0);
+        g.add(pwr);
+
+        // Front Crisp Emissive UI Screen
+        const scrMat = new THREE.MeshStandardMaterial({
+          map: screenTex,
+          emissive: 0xFFFFFF,
+          emissiveMap: screenTex,
+          emissiveIntensity: 0.45,
+          roughness: 0.12,
+          metalness: 0.05
+        });
+        const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.22, 2.52), scrMat);
+        screen.position.z = 0.086;
+        g.add(screen);
+
+        // Dynamic Island pill
+        const island = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.09, 0.01), stdMat(0x0A0908, { roughness: 0.1 }));
+        island.position.set(0, 1.14, 0.09);
+        g.add(island);
+
+        // Rear Camera Island with 3 lenses
+        const camIsland = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.05), stdMat(0x1C1917, { metalness: 0.6, roughness: 0.2 }));
+        camIsland.position.set(-0.28, 0.92, -0.09);
+        g.add(camIsland);
+
+        const lensMat = stdMat(0x0F172A, { metalness: 0.95, roughness: 0.05 });
+        [[-0.4, 1.05], [-0.4, 0.79], [-0.16, 0.92]].forEach(([lx, ly]) => {
+          const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.04, 14), btnMat);
+          ring.rotation.x = Math.PI / 2;
+          ring.position.set(lx, ly, -0.12);
+          g.add(ring);
+          const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.045, 14), lensMat);
+          lens.rotation.x = Math.PI / 2;
+          lens.position.set(lx, ly, -0.122);
+          g.add(lens);
+        });
+      }
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // F. DETAILED ALUMINUM TABLET ON STAND
+    function buildDetailedTablet(screenTex, scale = 1) {
+      const g = new THREE.Group();
+      const shape = createRoundedRectShape(2.65, 1.82, 0.14);
+      const bodyGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 0.09,
+        bevelEnabled: true,
+        bevelSegments: 3,
+        steps: 1,
+        bevelSize: 0.02,
+        bevelThickness: 0.02
+      });
+      bodyGeo.center();
+
+      const body = new THREE.Mesh(bodyGeo, stdMat(0x2B2623, { metalness: 0.75, roughness: 0.28 }));
+      body.position.y = 1.15;
+      body.rotation.x = -0.18;
+      g.add(body);
+
+      const scrMat = new THREE.MeshStandardMaterial({
+        map: screenTex,
+        emissive: 0xFFFFFF,
+        emissiveMap: screenTex,
+        emissiveIntensity: 0.42,
+        roughness: 0.12
+      });
+      const screen = new THREE.Mesh(new THREE.PlaneGeometry(2.44, 1.62), scrMat);
+      screen.position.set(0, 1.15, 0.072);
+      screen.rotation.x = -0.18;
+      g.add(screen);
+
+      // Brushed metal desk stand
+      const metalMat = stdMat(0x78716C, { metalness: 0.85, roughness: 0.25 });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.06, 0.85), metalMat);
+      base.position.set(0, 0.03, -0.15);
+      g.add(base);
+      const neck = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.95, 0.08), metalMat);
+      neck.position.set(0, 0.5, -0.35);
+      neck.rotation.x = 0.25;
+      g.add(neck);
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // G. DETAILED STYLIZED STUDENT CHARACTER (Multi-part: shoes, legs, torso, backpack, phone-holding arm, distinct hair/hijab/glasses)
+    function buildDetailedStudent(shirtCol, accentCol, styleType = "default", scale = 1) {
+      const g = new THREE.Group();
+      const skinMat = stdMat(0xF1C29B, { roughness: 0.55 });
+      const pantsMat = stdMat(0x292524, { roughness: 0.75 });
+      const shirtMat = stdMat(shirtCol, { roughness: 0.55 });
+      const accentMat = stdMat(accentCol, { roughness: 0.45 });
+
+      // Shoes + Legs
+      [-0.14, 0.14].forEach(lx => {
+        const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.28), stdMat(0xFAF6F0, { roughness: 0.5 }));
+        shoe.position.set(lx, 0.06, 0.05);
+        g.add(shoe);
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.56, 8), pantsMat);
+        leg.position.set(lx, 0.38, 0);
+        g.add(leg);
+      });
+
+      // Sculpted Torso
+      const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.22, 0.68, 10), shirtMat);
+      torso.position.y = 0.96;
+      g.add(torso);
+
+      // Backpack on back
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.48, 0.2), accentMat);
+      pack.position.set(0, 0.98, -0.24);
+      g.add(pack);
+
+      // Left arm (relaxed) & Right arm (holding miniature phone!)
+      const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.06, 0.52, 8), shirtMat);
+      leftArm.position.set(-0.32, 0.94, 0);
+      leftArm.rotation.z = 0.18;
+      g.add(leftArm);
+
+      const rightArm = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.06, 0.46, 8), shirtMat);
+      rightArm.position.set(0.3, 0.98, 0.16);
+      rightArm.rotation.x = -0.85;
+      g.add(rightArm);
+
+      const miniPhone = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.22, 0.02), stdMat(0x14110F, { emissive: 0xFDBA74, emissiveIntensity: 0.35 }));
+      miniPhone.position.set(0.28, 1.05, 0.38);
+      miniPhone.rotation.x = -0.45;
+      g.add(miniPhone);
+
+      // Neck + Head
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.14, 8), skinMat);
+      neck.position.y = 1.34;
+      g.add(neck);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 12), skinMat);
+      head.position.y = 1.56;
+      g.add(head);
+
+      // Distinct Character Variations
+      if (styleType === "annis") {
+        // Emerald Hijab wrap
+        const hijab = new THREE.Mesh(new THREE.SphereGeometry(0.265, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.72), stdMat(0x16A34A, { roughness: 0.5 }));
+        hijab.position.y = 1.58;
+        hijab.rotation.x = -0.18;
+        g.add(hijab);
+        const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.26, 10), stdMat(0x16A34A, { roughness: 0.5 }));
+        drape.position.y = 1.34;
+        g.add(drape);
+      } else {
+        // Stylized Hair Cap
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.255, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), stdMat(0x1C1917, { roughness: 0.6 }));
+        hair.position.y = 1.6;
+        hair.rotation.x = -0.15;
+        g.add(hair);
+      }
+
+      if (styleType === "arya") {
+        // Stylish Glasses
+        const frameMat = stdMat(0x14110F, { metalness: 0.7, roughness: 0.2 });
+        [-0.09, 0.09].forEach(gx => {
+          const rim = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.012, 6, 12), frameMat);
+          rim.position.set(gx, 1.58, 0.22);
+          g.add(rim);
+        });
+      }
+
+      if (styleType === "qonita") {
+        // Floating golden budget coin accent beside Qonita
+        const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 14), stdMat(0xF59E0B, { metalness: 0.8, roughness: 0.2 }));
+        coin.rotation.x = Math.PI / 2;
+        coin.position.set(-0.48, 1.45, 0.15);
+        g.add(coin);
+      }
+
+      g.scale.setScalar(scale);
+      return enableShadows(g);
+    }
+
+    // H. DETAILED DINING TABLE (Chamfered tabletop, metal legs, 2 benches, plates, crooked number stand)
+    function buildDetailedDiningTable(rotY = 0) {
+      const g = new THREE.Group();
+      const woodMat = stdMat(0x9C6B3B, { roughness: 0.5 });
+      const legMat = stdMat(0x292524, { metalness: 0.6, roughness: 0.35 });
+
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.1, 0.92), woodMat);
+      top.position.y = 0.72;
+      g.add(top);
+
+      [[-0.62, -0.34], [0.62, -0.34], [-0.62, 0.34], [0.62, 0.34]].forEach(([lx, lz]) => {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.72, 6), legMat);
+        leg.position.set(lx, 0.36, lz);
+        g.add(leg);
+      });
+
+      // 2 Side Benches
+      [-0.68, 0.68].forEach(bz => {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.07, 0.28), woodMat);
+        b.position.set(0, 0.42, bz);
+        g.add(b);
+      });
+
+      // Miniature plate + crooked table number standee
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.03, 12), stdMat(0xFAF6F0, { roughness: 0.2 }));
+      plate.position.set(-0.35, 0.79, 0.12);
+      g.add(plate);
+
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 0.03), stdMat(0xEA580C, { roughness: 0.3 }));
+      stand.position.set(0.32, 0.89, -0.1);
+      stand.rotation.z = 0.25;
+      g.add(stand);
+
+      g.rotation.y = rotY;
+      return enableShadows(g);
+    }
+
+    // I. TIERED ARCHITECTURAL HEXAGONAL ISLAND
+    function createTieredIsland(radius = 5.6) {
+      const g = new THREE.Group();
+      const top = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius * 0.96, 0.42, 6),
+        stdMat(0xFFFFFF, { map: textures.tile, roughness: 0.6 })
+      );
+      top.position.y = -0.21;
+      g.add(top);
+
+      const trim = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius * 1.01, radius * 0.97, 0.12, 6),
+        stdMat(0x8C6239, { roughness: 0.45, metalness: 0.2 })
+      );
+      trim.position.y = -0.46;
+      g.add(trim);
+
+      const under = new THREE.Mesh(
+        new THREE.ConeGeometry(radius * 0.94, 2.3, 6),
+        stdMat(0x332A24, { flatShading: true, roughness: 0.7 })
+      );
+      under.rotation.x = Math.PI;
+      under.position.y = -1.66;
+      g.add(under);
+      return enableShadows(g);
+    }
+
+    /*************************************************************************
+     * 4. BUILD ALL 9 HIGH-DETAIL STAGED 3D DIORAMAS
+     *************************************************************************/
+    function buildDioramas() {
+      // -------------------------------------------------------------------
+      // SCENE 1 & 9: HERO CAMPUS CANTEEN ISLAND at x = 0
+      // -------------------------------------------------------------------
+      const hero = new THREE.Group();
+      hero.add(createTieredIsland(5.8));
+
+      const heroStalls = [
+        { name: "KANTIN A", sub: "NUSANTARA", tex: textures.awningOrange, col: 0xEA580C, pos: [-2.3, 0, -2.1], rot: 0.35 },
+        { name: "KANTIN B", sub: "MINUMAN", tex: textures.awningGreen, col: 0x16A34A, pos: [2.3, 0, -2.1], rot: -0.35 },
+        { name: "KANTIN C", sub: "BAKSO & MIE", tex: textures.awningAmber, col: 0xD97706, pos: [-3.2, 0, 0.7], rot: 0.95 },
+        { name: "KANTIN D", sub: "SNACK & KOPI", tex: textures.awningTeal, col: 0x0D9488, pos: [3.2, 0, 0.7], rot: -0.95 }
+      ];
+      heroStalls.forEach(st => {
+        const m = buildDetailedStall(st.name, st.sub, st.tex, st.col, 0.66);
+        m.position.set(...st.pos);
+        m.rotation.y = st.rot;
+        hero.add(m);
+      });
+
+      // Centerpiece Floating Beveled Smartphone (Home UI)
+      const heroPhone = buildDetailedSmartphone(textures.phoneHome, false, 1.12);
+      heroPhone.position.set(0, 2.0, 1.55);
+      heroPhone.rotation.y = -0.22;
+      hero.add(heroPhone);
+      animRefs.heroPhone = heroPhone;
+
+      // Detailed Culinary Props
+      const nasi = buildDetailedNasiGoreng(0.95);
+      nasi.position.set(-1.75, 0, 2.45);
+      hero.add(nasi);
+
+      const bakso = buildDetailedBaksoBowl(0.95);
+      bakso.position.set(1.85, 0, 2.35);
+      hero.add(bakso);
+
+      const tea = buildDetailedIcedTea(0.95);
+      tea.position.set(-0.85, 0, 3.25);
+      hero.add(tea);
+
+      // Rising Steam Wisps above Nasi Goreng
+      for (let i = 0; i < 4; i++) {
+        const wisp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), glassMat(0xFAF6F0, 0.4));
+        wisp.position.set(-1.75 + (i - 1.5) * 0.14, 0.9 + i * 0.25, 2.45);
+        hero.add(wisp);
+        animRefs.heroSteam.push(wisp);
+      }
+
+      // Hovering Faceted QR Crystal
+      const qrCrystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.58, 0),
+        stdMat(0x16A34A, { emissive: 0x16A34A, emissiveIntensity: 0.45, roughness: 0.15, metalness: 0.4, flatShading: true })
+      );
+      qrCrystal.position.set(1.65, 2.9, 1.2);
+      hero.add(qrCrystal);
+      animRefs.heroQR = qrCrystal;
+
+      // Warm Hero Accent PointLight
+      const heroLamp = new THREE.PointLight(0xFDBA74, 1.4, 14);
+      heroLamp.position.set(0, 4.2, 2.0);
+      hero.add(heroLamp);
+
+      scene.add(hero);
+
+      // -------------------------------------------------------------------
+      // SCENE 2: CROWDED QUEUE & MISALIGNED TABLES at x = 34
+      // -------------------------------------------------------------------
+      const s2 = new THREE.Group();
+      s2.position.set(34, 0, 0);
+      s2.add(createTieredIsland(5.6));
+
+      const s2Stall = buildDetailedStall("KANTIN A", "ANTREAN PADAT", textures.awningOrange, 0xEA580C, 0.96);
+      s2Stall.position.set(1.7, 0, -2.0);
+      s2Stall.rotation.y = -0.35;
+      s2.add(s2Stall);
+
+      // 6 Detailed Stylized Students waiting in line
+      const qCols = [0xEA580C, 0x3B82F6, 0x16A34A, 0xD6B898, 0x8B5CF6, 0xD97706];
+      for (let i = 0; i < 6; i++) {
+        const st = buildDetailedStudent(qCols[i], 0x292524, i % 3 === 1 ? "annis" : "default", 0.88);
+        const qx = 1.15 - i * 0.72;
+        const qz = 0.05 + i * 0.56;
+        st.position.set(qx, 0, qz);
+        st.rotation.y = 2.4;
+        s2.add(st);
+
+        // Bobbing Terracotta Alert Crystal
+        const alert = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.18, 0),
+          stdMat(0xEA580C, { emissive: 0xEA580C, emissiveIntensity: 0.75, flatShading: true })
+        );
+        alert.position.set(qx, 2.1, qz);
+        s2.add(alert);
+        animRefs.queueAlerts.push({ mesh: alert, phase: i * 0.65 });
+      }
+
+      // 3 Misaligned Messy Dining Tables
+      [[-2.5, -1.7, 0.55], [2.4, 1.7, -0.75], [-0.4, 2.9, 1.15]].forEach(([tx, tz, ry]) => {
+        const t = buildDetailedDiningTable(ry);
+        t.position.set(tx, 0, tz);
+        s2.add(t);
+      });
+      scene.add(s2);
+
+      // -------------------------------------------------------------------
+      // SCENE 3: 3 PERSONA EXHIBITION PEDESTALS (ARYA, ANNIS, QONITA) at x = 68
+      // -------------------------------------------------------------------
+      const s3 = new THREE.Group();
+      s3.position.set(68, 0, 0);
+      s3.add(createTieredIsland(5.4));
+
+      const personas = [
+        { x: -2.45, z: 0.45, col: 0xEA580C, style: "arya" },
+        { x: 0.0,   z: -0.65, col: 0x16A34A, style: "annis" },
+        { x: 2.45,  z: 0.45, col: 0xD6B898, style: "qonita" }
+      ];
+      personas.forEach((p, idx) => {
+        const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.12, 0.55, 24), stdMat(0x2D2520, { roughness: 0.35, metalness: 0.25 }));
+        ped.position.set(p.x, 0.275, p.z);
+        s3.add(ped);
+
+        const ch = buildDetailedStudent(p.col, 0x1C1917, p.style, 1.15);
+        ch.position.set(p.x, 0.55, p.z);
+        s3.add(ch);
+
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(1.15, 0.045, 8, 32),
+          stdMat(p.col, { emissive: p.col, emissiveIntensity: 0.65, metalness: 0.5 })
+        );
+        ring.position.set(p.x, 1.65, p.z);
+        ring.rotation.x = Math.PI / 2;
+        s3.add(ring);
+        animRefs.personaRings.push({ mesh: ring, phase: idx * 2.1 });
+      });
+
+      const pLight = new THREE.PointLight(0xFDBA74, 1.6, 10);
+      pLight.position.set(-2.45, 3.6, 1.2);
+      s3.add(pLight);
+      animRefs.personaSpotlight = pLight;
+      scene.add(s3);
+
+      // -------------------------------------------------------------------
+      // SCENE 4: ASTROLABE & 5 HEURISTICS MONUMENT at x = 102
+      // -------------------------------------------------------------------
+      const s4 = new THREE.Group();
+      s4.position.set(102, 0, 0);
+      s4.add(createTieredIsland(5.0));
+
+      const brassMat = stdMat(0xD6B898, { metalness: 0.82, roughness: 0.24 });
+      const outerRing = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.06, 10, 40), brassMat);
+      outerRing.position.y = 2.1;
+      s4.add(outerRing);
+      animRefs.astrolabeOuter = outerRing;
+
+      const innerRing = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.055, 10, 36), stdMat(0xEA580C, { metalness: 0.7, roughness: 0.25 }));
+      innerRing.position.y = 2.1;
+      s4.add(innerRing);
+      animRefs.astrolabeInner = innerRing;
+
+      const core = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.75, 0),
+        stdMat(0x16A34A, { emissive: 0x16A34A, emissiveIntensity: 0.4, metalness: 0.5, roughness: 0.15, flatShading: true })
+      );
+      core.position.y = 2.1;
+      s4.add(core);
+      animRefs.astrolabeCore = core;
+
+      // 5 Distinct Miniature 3D Heuristic Emblems orbiting
+      const emblemGeos = [
+        new THREE.CylinderGeometry(0.3, 0.3, 0.12, 16), // Stopwatch
+        new THREE.CylinderGeometry(0.28, 0.24, 0.32, 12), // Cooking pot
+        new THREE.ConeGeometry(0.28, 0.45, 4), // Back arrow medallion
+        new THREE.OctahedronGeometry(0.32, 0), // QR Shield
+        new THREE.BoxGeometry(0.42, 0.34, 0.28) // Multi-cart badge
+      ];
+      emblemGeos.forEach((geo, i) => {
+        const col = i % 2 === 0 ? 0xEA580C : 0x16A34A;
+        const m = new THREE.Mesh(geo, stdMat(col, { emissive: col, emissiveIntensity: 0.45, metalness: 0.4, roughness: 0.25 }));
+        s4.add(m);
+        animRefs.heurEmblems.push({ mesh: m, angle: (i / 5) * Math.PI * 2 });
+      });
+      scene.add(s4);
+
+      // -------------------------------------------------------------------
+      // SCENE 5: USER FLOW — PHONE <-> SUPABASE GLASS CORE <-> TABLET at x = 136
+      // -------------------------------------------------------------------
+      const s5 = new THREE.Group();
+      s5.position.set(136, 0, 0);
+      s5.add(createTieredIsland(5.8));
+
+      const buyerPhone = buildDetailedSmartphone(textures.phoneCart, false, 1.05);
+      buyerPhone.position.set(-3.2, 1.85, 0.4);
+      buyerPhone.rotation.y = 0.35;
+      s5.add(buyerPhone);
+
+      const vendorTab = buildDetailedTablet(textures.vendorTab, 0.92);
+      vendorTab.position.set(3.15, 0.55, 0.35);
+      vendorTab.rotation.y = -0.35;
+      s5.add(vendorTab);
+
+      // Multi-Layered Supabase Frosted Glass Server Core
+      const coreOuter = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.55, 1.55), glassMat(0x86EFAC, 0.28));
+      coreOuter.position.set(0, 1.9, 0);
+      s5.add(coreOuter);
+      const coreInner = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.68, 0),
+        stdMat(0x16A34A, { emissive: 0x16A34A, emissiveIntensity: 0.75, flatShading: true })
+      );
+      coreInner.position.set(0, 1.9, 0);
+      s5.add(coreInner);
+      animRefs.flowCore = coreInner;
+
+      const coreRing = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.04, 8, 32), stdMat(0xEA580C, { emissive: 0xEA580C, emissiveIntensity: 0.6 }));
+      coreRing.position.set(0, 1.9, 0);
+      coreRing.rotation.x = Math.PI / 2;
+      s5.add(coreRing);
+      animRefs.flowRing = coreRing;
+
+      // Curved Glass Fiber Tubes
+      const curveTop = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-2.45, 2.0, 0.3),
+        new THREE.Vector3(0, 2.55, 0.1),
+        new THREE.Vector3(2.35, 2.0, 0.3)
+      ]);
+      const curveBot = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(2.35, 1.55, 0.3),
+        new THREE.Vector3(0, 1.15, 0.1),
+        new THREE.Vector3(-2.45, 1.55, 0.3)
+      ]);
+      s5.add(new THREE.Mesh(new THREE.TubeGeometry(curveTop, 28, 0.055, 8, false), glassMat(0xFDBA74, 0.45)));
+      s5.add(new THREE.Mesh(new THREE.TubeGeometry(curveBot, 28, 0.055, 8, false), glassMat(0x86EFAC, 0.45)));
+
+      // Gliding Order & Status Capsules
+      for (let i = 0; i < 6; i++) {
+        const isTop = i % 2 === 0;
+        const col = isTop ? 0xEA580C : 0x16A34A;
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), stdMat(col, { emissive: col, emissiveIntensity: 0.9 }));
+        s5.add(cap);
+        animRefs.flowCapsules.push({ mesh: cap, curve: isTop ? curveTop : curveBot, offset: i / 6 });
+      }
+      scene.add(s5);
+
+      // -------------------------------------------------------------------
+      // SCENE 6: LOW-FI SKETCH CARDS -> HIGH-FI PARALLAX PLATES at x = 170
+      // -------------------------------------------------------------------
+      const s6 = new THREE.Group();
+      s6.position.set(170, 0, 0);
+      s6.add(createTieredIsland(5.2));
+
+      // Left: Wireframe phone + 3 floating paper sketch cards
+      const wirePhone = buildDetailedSmartphone(null, true, 1.05);
+      wirePhone.position.set(-2.0, 1.85, 0);
+      s6.add(wirePhone);
+      animRefs.wirePhone = wirePhone;
+
+      [textures.sketch1, textures.sketch2, textures.sketch3].forEach((tex, i) => {
+        const card = new THREE.Mesh(
+          new THREE.BoxGeometry(0.88, 1.18, 0.03),
+          stdMat(0xFFFFFF, { map: tex, roughness: 0.7 })
+        );
+        card.position.set(-2.5 + i * 0.55, 2.75 - i * 0.25, -0.75 + i * 0.2);
+        card.rotation.y = 0.25;
+        s6.add(card);
+      });
+
+      // Right: Solid Beveled Smartphone + 3 High-Fi Floating Glass Plates
+      const hifiPhone = buildDetailedSmartphone(textures.phoneHome, false, 1.15);
+      hifiPhone.position.set(1.25, 1.85, -0.15);
+      hifiPhone.rotation.y = -0.25;
+      s6.add(hifiPhone);
+
+      [textures.phoneHome, textures.phoneMenu, textures.phoneCart].forEach((tex, i) => {
+        const plate = new THREE.Mesh(
+          new THREE.BoxGeometry(0.95, 1.9, 0.03),
+          new THREE.MeshStandardMaterial({
+            map: tex,
+            emissive: 0xFFFFFF,
+            emissiveMap: tex,
+            emissiveIntensity: 0.35,
+            roughness: 0.15
+          })
+        );
+        plate.position.set(1.75 + i * 0.42, 1.95 - i * 0.12, 0.45 + i * 0.38);
+        plate.rotation.y = -0.28;
+        s6.add(plate);
+        animRefs.hifiPlates.push({ mesh: plate, baseZ: 0.45 + i * 0.38, idx: i });
+      });
+      scene.add(s6);
+
+      // -------------------------------------------------------------------
+      // SCENE 7: SCAN QR MEJA TABLETOP DIORAMA at x = 204
+      // -------------------------------------------------------------------
+      const s7 = new THREE.Group();
+      s7.position.set(204, 0, 0);
+
+      // Warm Oak Pedestal Slab
+      const oakBase = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.42, 4.6), stdMat(0x8C5E35, { roughness: 0.45 }));
+      oakBase.position.y = -0.21;
+      s7.add(oakBase);
+
+      // Wooden + Acrylic QR Table Standee ("MEJA #12")
+      const standWood = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.32, 0.62), stdMat(0x5C3D24, { roughness: 0.5 }));
+      standWood.position.set(0.2, 0.16, 0);
+      s7.add(standWood);
+
+      const acrylicFrame = new THREE.Mesh(new THREE.BoxGeometry(1.36, 1.62, 0.1), glassMat(0xFFFFFF, 0.35));
+      acrylicFrame.position.set(0.2, 1.1, 0);
+      s7.add(acrylicFrame);
+
+      const qrPlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.22, 1.44),
+        new THREE.MeshStandardMaterial({ map: textures.qr, emissive: 0xFFFFFF, emissiveMap: textures.qr, emissiveIntensity: 0.25, roughness: 0.2 })
+      );
+      qrPlane.position.set(0.2, 1.1, 0.056);
+      s7.add(qrPlane);
+
+      // Tilted Beveled Smartphone + Translucent Scan Beam + Moving Scan Line
+      const scanPhone = buildDetailedSmartphone(textures.phoneHome, false, 0.92);
+      scanPhone.position.set(-1.95, 1.85, 0.95);
+      scanPhone.rotation.set(0.18, 0.72, -0.22);
+      s7.add(scanPhone);
+
+      const beam = new THREE.Mesh(
+        new THREE.ConeGeometry(0.95, 2.35, 4),
+        stdMat(0xEA580C, { emissive: 0xEA580C, emissiveIntensity: 0.65, transparent: true, opacity: 0.28 })
+      );
+      beam.position.set(-0.75, 1.4, 0.45);
+      beam.rotation.z = -1.18;
+      beam.rotation.y = 0.35;
+      s7.add(beam);
+      animRefs.qrBeam = beam;
+
+      const scanLine = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.045, 0.06), stdMat(0xFDBA74, { emissive: 0xEA580C, emissiveIntensity: 1.4 }));
+      scanLine.position.set(0.2, 1.1, 0.09);
+      s7.add(scanLine);
+      animRefs.qrScanLine = scanLine;
+
+      // Detailed Bakso Bowl & Iced Tea beside QR
+      const s7Bakso = buildDetailedBaksoBowl(0.95);
+      s7Bakso.position.set(2.15, 0, 0.55);
+      s7.add(s7Bakso);
+      const s7Tea = buildDetailedIcedTea(0.95);
+      s7Tea.position.set(2.55, 0, -0.75);
+      s7.add(s7Tea);
+
+      // Floating Glowing Emerald Checkmark Medallion + Orbiting Stars
+      const checkMed = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.46, 0.46, 0.12, 20),
+        stdMat(0x16A34A, { emissive: 0x16A34A, emissiveIntensity: 0.6, metalness: 0.3 })
+      );
+      checkMed.rotation.x = Math.PI / 2;
+      checkMed.position.set(1.05, 2.15, 0.35);
+      s7.add(checkMed);
+      animRefs.qrCheck = checkMed;
+
+      for (let i = 0; i < 3; i++) {
+        const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 0), stdMat(0xFBBF24, { emissive: 0xF59E0B, emissiveIntensity: 0.9 }));
+        s7.add(star);
+        animRefs.qrStars.push({ mesh: star, angle: (i / 3) * Math.PI * 2 });
+      }
+      scene.add(s7);
+
+      // -------------------------------------------------------------------
+      // SCENE 8: FULL ECOSYSTEM ARCHITECTURE BOARD at x = 238
+      // -------------------------------------------------------------------
+      const s8 = new THREE.Group();
+      s8.position.set(238, 0, 0);
+      s8.add(createTieredIsland(6.0));
+
+      // Central Frosted Glass Supabase Server Core
+      const archOuter = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.6), glassMat(0x86EFAC, 0.28));
+      archOuter.position.y = 1.3;
+      s8.add(archOuter);
+      const archCore = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.72, 0),
+        stdMat(0x16A34A, { emissive: 0x16A34A, emissiveIntensity: 0.75, flatShading: true })
+      );
+      archCore.position.y = 1.3;
+      s8.add(archCore);
+      animRefs.archCore = archCore;
+
+      const archRing = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.04, 8, 32), stdMat(0xEA580C, { emissive: 0xEA580C, emissiveIntensity: 0.6 }));
+      archRing.position.y = 1.3;
+      archRing.rotation.x = Math.PI / 2;
+      s8.add(archRing);
+      animRefs.archRing = archRing;
+
+      // 4 Detailed Stalls around Server Core
+      const aStalls = [
+        { n: "KANTIN A", t: textures.awningOrange, c: 0xEA580C, p: [-2.3, 0, -1.9], r: 0.45 },
+        { n: "KANTIN B", t: textures.awningGreen,  c: 0x16A34A, p: [2.3, 0, -1.9],  r: -0.45 },
+        { n: "KANTIN C", t: textures.awningAmber,  c: 0xD97706, p: [-2.5, 0, 1.3],  r: 1.05 },
+        { n: "KANTIN D", t: textures.awningTeal,   c: 0x0D9488, p: [2.5, 0, 1.3],   r: -1.05 }
+      ];
+      aStalls.forEach(st => {
+        const m = buildDetailedStall(st.n, "REALTIME", st.t, st.c, 0.56);
+        m.position.set(...st.p);
+        m.rotation.y = st.r;
+        s8.add(m);
+      });
+
+      // Floating Beveled Smartphone (Left)
+      const archPhone = buildDetailedSmartphone(textures.phoneMenu, false, 0.85);
+      archPhone.position.set(-4.0, 1.85, 0.4);
+      archPhone.rotation.y = 0.55;
+      s8.add(archPhone);
+
+      // Glossy Midtrans Snap Payment Card (Front)
+      const cardMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(2.1, 1.3, 0.08),
+        [
+          stdMat(0xEA580C), stdMat(0xEA580C), stdMat(0xEA580C), stdMat(0xEA580C),
+          new THREE.MeshStandardMaterial({ map: textures.midtrans, emissive: 0xFFFFFF, emissiveMap: textures.midtrans, emissiveIntensity: 0.25, roughness: 0.2, metalness: 0.45 }),
+          stdMat(0x1C1917)
+        ]
+      );
+      cardMesh.position.set(0, 0.92, 3.0);
+      cardMesh.rotation.x = -0.42;
+      s8.add(cardMesh);
+
+      // Detailed Vendor Dashboard Tablet on Stand (Right)
+      const archTab = buildDetailedTablet(textures.vendorTab, 0.82);
+      archTab.position.set(3.85, 0.45, 0.5);
+      archTab.rotation.y = -0.55;
+      s8.add(archTab);
+
+      scene.add(s8);
+    }
+
+    /*************************************************************************
+     * 5. INITIALIZE THREE.JS STUDIO PIPELINE
+     *************************************************************************/
+    function initThree() {
+      const canvas = document.getElementById("webgl-canvas");
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x14110F);
+      scene.fog = new THREE.FogExp2(0x14110F, 0.015);
+
+      camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 220);
+      camera.position.set(-3.8, 5.4, 12.6);
+
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.outputEncoding = THREE.sRGBEncoding;
+
+      setupStudioEnv();
+      initTextures();
+
+      // Studio Three-Point Lighting
+      const hemi = new THREE.HemisphereLight(0xFFF7ED, 0x3A2618, 0.75);
+      scene.add(hemi);
+
+      const keyLight = new THREE.DirectionalLight(0xFFE8CC, 1.35);
+      keyLight.position.set(16, 26, 18);
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.width = 2048;
+      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = 90;
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0xEA580C, 0.65);
+      rimLight.position.set(-18, 12, -14);
+      scene.add(rimLight);
+
+      // Ambient Floating Warm Geometric Ember Particles
+      const emberGroup = new THREE.Group();
+      const eGeo = new THREE.OctahedronGeometry(0.09, 0);
+      const eMats = [
+        stdMat(0xFDBA74, { emissive: 0xEA580C, emissiveIntensity: 0.7, transparent: true, opacity: 0.65 }),
+        stdMat(0x86EFAC, { emissive: 0x16A34A, emissiveIntensity: 0.6, transparent: true, opacity: 0.55 }),
+        stdMat(0xD6B898, { transparent: true, opacity: 0.4 })
+      ];
+      for (let i = 0; i < 180; i++) {
+        const m = new THREE.Mesh(eGeo, eMats[i % eMats.length]);
+        m.position.set(-16 + Math.random() * 272, -0.5 + Math.random() * 11, -10 + Math.random() * 20);
+        m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        emberGroup.add(m);
+      }
+      scene.add(emberGroup);
+      emberParticles = emberGroup;
+
+      buildDioramas();
+      window.addEventListener("resize", onWindowResize);
+      setupPointerDrag(canvas);
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function setupPointerDrag(canvas) {
+      canvas.addEventListener("mousedown", (e) => {
+        isDragging = true;
+        prevMouse = { x: e.clientX, y: e.clientY };
+      });
+      window.addEventListener("mouseup", () => { isDragging = false; });
+      window.addEventListener("mousemove", (e) => {
+        if (!isDragging) return;
+        const dx = (e.clientX - prevMouse.x) * 0.008;
+        const dy = (e.clientY - prevMouse.y) * 0.006;
+        dragOffset.x = Math.max(-2.5, Math.min(2.5, dragOffset.x - dx));
+        dragOffset.y = Math.max(-1.5, Math.min(1.5, dragOffset.y + dy));
+        prevMouse = { x: e.clientX, y: e.clientY };
+      });
+    }
+
+    /*************************************************************************
+     * 6. RENDER EDITORIAL SLIDE OVERLAY HTML
+     *************************************************************************/
+    function renderSlideHTML(s) {
+      const container = document.getElementById("slide-content");
+      let html = `<div class="anim-item delay-1 text-[11px] font-bold tracking-[0.2em] uppercase text-[#FDBA74] mb-2">${s.tag}</div>`;
+
+      if (s.type === "hero") {
+        html += `
+          <h1 class="anim-item delay-2 font-editorial text-5xl md:text-6xl font-bold text-[#FAF6F0] leading-tight mb-2">${s.title}</h1>
+          <p class="anim-item delay-3 text-xl md:text-2xl font-semibold text-[#EA580C] mb-4">${s.subtitle}</p>
+          <p class="anim-item delay-4 text-sm md:text-base text-[#FAF6F0]/85 leading-relaxed mb-5">${s.desc}</p>
+          <div class="anim-item delay-5 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#FAF6F0]/10 border border-[#D6B898]/30 text-xs font-semibold text-[#D6B898]">
+            <span class="w-2 h-2 rounded-full bg-[#16A34A]"></span>
+            ${s.badge}
+          </div>`;
+      } else if (s.type === "points") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-4">${s.title}</h2>`;
+        html += `<div class="space-y-3">`;
+        s.points.forEach((pt, idx) => {
+          html += `
+            <div class="anim-item delay-${idx + 3} p-3.5 rounded-xl bg-[#FAF6F0]/5 border-l-4 border-[#EA580C]">
+              <div class="text-sm font-bold text-[#FAF6F0] mb-0.5">${idx + 1}. ${pt.h}</div>
+              <div class="text-xs md:text-sm text-[#FAF6F0]/75 leading-relaxed">${pt.p}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "personas") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-3.5">${s.title}</h2>`;
+        html += `<div class="space-y-2.5">`;
+        s.personas.forEach((p, idx) => {
+          html += `
+            <div class="anim-item delay-${idx + 3} p-3 rounded-xl bg-[#FAF6F0]/5 border border-[#FAF6F0]/10">
+              <div class="flex items-center gap-2 mb-1">
+                <span class="w-2.5 h-2.5 rounded-full" style="background:${p.color}"></span>
+                <span class="text-sm font-bold text-[#FAF6F0]">${p.name}</span>
+              </div>
+              <div class="text-xs text-[#FAF6F0]/70 mb-1"><strong class="text-[#FDBA74]">Keluhan:</strong> ${p.pain}</div>
+              <div class="text-xs text-[#86EFAC]"><strong>Solusi:</strong> ${p.sol}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "heuristics") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-3">${s.title}</h2>`;
+        html += `<div class="space-y-2">`;
+        s.heuristics.forEach((h, idx) => {
+          html += `
+            <div class="anim-item delay-${Math.min(idx + 2, 6)} px-3 py-2 rounded-lg bg-[#FAF6F0]/5 border border-[#FAF6F0]/10">
+              <div class="text-xs font-bold text-[#FDBA74]">${h.h}</div>
+              <div class="text-[11px] md:text-xs text-[#FAF6F0]/80 leading-snug">${h.p}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "flows") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-4">${s.title}</h2>`;
+        html += `<div class="space-y-3.5">`;
+        s.flows.forEach((f, idx) => {
+          html += `
+            <div class="anim-item delay-${idx + 3} p-4 rounded-xl bg-[#FAF6F0]/5 border-l-4" style="border-color:${f.accent}">
+              <div class="text-xs font-bold uppercase tracking-wider mb-1.5" style="color:${f.accent}">${f.role}</div>
+              <div class="text-xs md:text-sm text-[#FAF6F0]/90 leading-relaxed">${f.steps}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "compare") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-4">${s.title}</h2>`;
+        html += `<div class="space-y-3.5">`;
+        s.compare.forEach((c, idx) => {
+          html += `
+            <div class="anim-item delay-${idx + 3} p-4 rounded-xl bg-[#FAF6F0]/5 border border-[#FAF6F0]/12">
+              <div class="text-xs font-bold uppercase tracking-wider mb-1" style="color:${c.accent}">${c.label}</div>
+              <div class="text-xs md:text-sm text-[#FAF6F0]/85 leading-relaxed">${c.text}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "stacks") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-2xl md:text-3xl font-bold text-[#FAF6F0] leading-snug mb-3.5">${s.title}</h2>`;
+        html += `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">`;
+        s.stacks.forEach((st, idx) => {
+          html += `
+            <div class="anim-item delay-${idx + 3} p-3 rounded-xl bg-[#FAF6F0]/5 border border-[#FAF6F0]/12">
+              <div class="text-xs font-bold text-[#FDBA74] mb-1">${st.h}</div>
+              <div class="text-[11px] md:text-xs text-[#FAF6F0]/80 leading-relaxed">${st.p}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      } else if (s.type === "outro") {
+        html += `<h2 class="anim-item delay-2 font-editorial text-3xl md:text-4xl font-bold text-[#FAF6F0] leading-tight mb-4">${s.title}</h2>`;
+        html += `<div class="anim-item delay-3 space-y-2 mb-4">`;
+        s.demoLines.forEach(line => {
+          html += `<div class="text-xs md:text-sm text-[#FAF6F0]/90 bg-[#FAF6F0]/5 px-3 py-2 rounded-lg border border-[#FAF6F0]/10">${line}</div>`;
+        });
+        html += `</div>`;
+        html += `
+          <div class="anim-item delay-4 pt-3 border-t border-[#FAF6F0]/15">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-[#FDBA74] mb-1">Kelompok 9 — IMK</div>
+            <div class="text-xs text-[#D6B898] leading-relaxed">${s.credits}</div>
+          </div>`;
+      }
+
+      container.innerHTML = html;
+    }
+
+    /*************************************************************************
+     * 7. TIMELINE, CAMERA CHOREOGRAPHY & 3D PROP ANIMATIONS
+     *************************************************************************/
+    function getSceneIndexAt(t) {
+      for (let i = 0; i < SCENES.length; i++) {
+        if (t >= SCENES[i].start && t < SCENES[i].end) return i;
+      }
+      return SCENES.length - 1;
+    }
+
+    function easeInOutCubic(x) {
+      return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    }
+
+    function updateSceneAndCamera(t) {
+      const idx = getSceneIndexAt(t);
+      const s = SCENES[idx];
+
+      if (idx !== activeSceneIndex) {
+        activeSceneIndex = idx;
+        renderSlideHTML(s);
+        document.getElementById("scene-counter-badge").textContent =
+          `SCENE ${String(s.id).padStart(2, "0")} / 09`;
+        document.getElementById("scene-title-mini").textContent = s.shortTitle;
+        dragOffset.x *= 0.2;
+        dragOffset.y *= 0.2;
+      }
+
+      const localT = (t - s.start) / Math.max(0.01, s.end - s.start);
+      let targetPos = new THREE.Vector3(...s.camPos);
+      let targetLook = new THREE.Vector3(...s.camLook);
+
+      if (s.id === 9) {
+        const orbitAngle = -0.35 + easeInOutCubic(localT) * 0.75;
+        targetPos.x = Math.sin(orbitAngle) * 15.8 - 2.0;
+        targetPos.z = Math.cos(orbitAngle) * 15.8;
+        targetPos.y = 6.6 + localT * 1.6;
+      } else {
+        targetPos.x += Math.sin(t * 0.35) * 0.42 + dragOffset.x;
+        targetPos.y += Math.cos(t * 0.3) * 0.2 + dragOffset.y;
+      }
+
+      camera.position.lerp(targetPos, 0.065);
+      if (!camera.userData.lookTarget) camera.userData.lookTarget = targetLook.clone();
+      camera.userData.lookTarget.lerp(targetLook, 0.065);
+      camera.lookAt(camera.userData.lookTarget);
+
+      // Animate Props
+      if (animRefs.heroPhone) animRefs.heroPhone.position.y = 2.0 + Math.sin(t * 1.9) * 0.14;
+      if (animRefs.heroQR) {
+        animRefs.heroQR.rotation.y = t * 1.4;
+        animRefs.heroQR.position.y = 2.9 + Math.cos(t * 2.1) * 0.15;
+      }
+      animRefs.heroSteam.forEach((st, i) => {
+        st.position.y = 0.85 + ((t * 0.55 + i * 0.25) % 1.0) * 1.15;
+      });
+      animRefs.iceCubes.forEach(ic => {
+        ic.mesh.position.y = ic.baseY + Math.sin(t * 2.2 + ic.phase) * 0.025;
+      });
+      animRefs.queueAlerts.forEach(a => {
+        a.mesh.position.y = 2.08 + Math.sin(t * 3.4 + a.phase) * 0.14;
+        a.mesh.rotation.y = t * 2.2;
+      });
+      animRefs.personaRings.forEach(r => {
+        r.mesh.rotation.z = t * 1.2 + r.phase;
+        r.mesh.position.y = 1.65 + Math.sin(t * 2.0 + r.phase) * 0.12;
+      });
+      if (animRefs.personaSpotlight && s.id === 3) {
+        const spotX = localT < 0.33 ? -2.45 : (localT < 0.66 ? 0.0 : 2.45);
+        animRefs.personaSpotlight.position.x += (spotX - animRefs.personaSpotlight.position.x) * 0.08;
+      }
+      if (animRefs.astrolabeOuter) {
+        animRefs.astrolabeOuter.rotation.y = t * 0.55;
+        animRefs.astrolabeOuter.rotation.x = Math.sin(t * 0.4) * 0.35;
+      }
+      if (animRefs.astrolabeInner) {
+        animRefs.astrolabeInner.rotation.x = t * 0.75;
+        animRefs.astrolabeInner.rotation.z = t * 0.4;
+      }
+      if (animRefs.astrolabeCore) animRefs.astrolabeCore.rotation.y = -t * 1.1;
+      animRefs.heurEmblems.forEach((e, i) => {
+        const ang = e.angle + t * 0.7;
+        e.mesh.position.set(Math.cos(ang) * 2.75, 2.1 + Math.sin(ang * 2) * 0.45, Math.sin(ang) * 2.75);
+        e.mesh.rotation.y = t * 1.4;
+      });
+      if (animRefs.flowCore) animRefs.flowCore.rotation.y = t * 1.2;
+      if (animRefs.flowRing) animRefs.flowRing.rotation.z = -t * 0.9;
+      animRefs.flowCapsules.forEach(c => {
+        const prog = (t * 0.38 + c.offset) % 1.0;
+        const pt = c.curve.getPointAt(prog);
+        c.mesh.position.copy(pt);
+      });
+      if (animRefs.wirePhone) animRefs.wirePhone.rotation.y = t * 0.65;
+      animRefs.hifiPlates.forEach(p => {
+        p.mesh.position.z = p.baseZ + Math.sin(t * 1.8 + p.idx) * 0.12;
+      });
+      if (animRefs.qrBeam) animRefs.qrBeam.material.opacity = 0.2 + Math.abs(Math.sin(t * 2.8)) * 0.22;
+      if (animRefs.qrScanLine) animRefs.qrScanLine.position.y = 1.1 + Math.sin(t * 3.2) * 0.55;
+      if (animRefs.qrCheck) {
+        const sc = 1.0 + Math.sin(t * 3.2) * 0.08;
+        animRefs.qrCheck.scale.set(sc, sc, sc);
+      }
+      animRefs.qrStars.forEach(st => {
+        const a = st.angle + t * 2.0;
+        st.mesh.position.set(1.05 + Math.cos(a) * 0.68, 2.15 + Math.sin(a) * 0.68, 0.42);
+        st.mesh.rotation.y = t * 3.0;
+      });
+      if (animRefs.archCore) animRefs.archCore.rotation.y = -t * 1.1;
+      if (animRefs.archRing) animRefs.archRing.rotation.z = t * 0.85;
+      if (emberParticles) emberParticles.position.y = Math.sin(t * 0.4) * 0.35;
+    }
+
+    function formatTime(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    function updateTransportUI() {
+      const pct = (currentTime / TOTAL_DURATION) * 100;
+      document.getElementById("scrubber-fill").style.width = `${pct}%`;
+      document.getElementById("timecode-current").textContent = formatTime(currentTime);
+
+      const replayEl = document.getElementById("replay-overlay");
+      if (currentTime >= TOTAL_DURATION - 0.05 && !isPlaying) {
+        replayEl.classList.add("visible");
+      } else {
+        replayEl.classList.remove("visible");
+      }
+    }
+
+    /*************************************************************************
+     * 8. EXPORT VIDEO (.webm) COMPOSITOR
+     *************************************************************************/
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isExporting = false;
+
+    function drawExportCompositeFrame() {
+      const expCanvas = document.getElementById("export-canvas");
+      const ctx = expCanvas.getContext("2d");
+      const W = expCanvas.width, H = expCanvas.height;
+
+      ctx.drawImage(renderer.domElement, 0, 0, W, H);
+
+      const grad = ctx.createLinearGradient(0, 0, W * 0.72, 0);
+      grad.addColorStop(0, "rgba(20,17,15,0.95)");
+      grad.addColorStop(0.52, "rgba(20,17,15,0.82)");
+      grad.addColorStop(1, "rgba(20,17,15,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      const s = SCENES[Math.max(0, activeSceneIndex)];
+      ctx.fillStyle = "#FDBA74";
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillText(s.tag, 56, 128);
+
+      ctx.fillStyle = "#FAF6F0";
+      ctx.font = "bold 36px Georgia, serif";
+      wrapCanvasText(ctx, s.title, 56, 176, 540, 44);
+
+      let y = 262;
+      if (s.subtitle) {
+        ctx.fillStyle = "#EA580C";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(s.subtitle, 56, y);
+        y += 34;
+        ctx.fillStyle = "rgba(250,246,240,0.85)";
+        ctx.font = "16px sans-serif";
+        wrapCanvasText(ctx, s.desc, 56, y, 520, 24);
+      } else if (s.points) {
+        s.points.forEach((pt, i) => {
+          ctx.fillStyle = "#FDBA74";
+          ctx.font = "bold 16px sans-serif";
+          ctx.fillText(`${i + 1}. ${pt.h}`, 56, y);
+          y += 22;
+          ctx.fillStyle = "rgba(250,246,240,0.82)";
+          ctx.font = "14px sans-serif";
+          y = wrapCanvasText(ctx, pt.p, 56, y, 520, 20) + 16;
+        });
+      } else if (s.personas) {
+        s.personas.forEach(p => {
+          ctx.fillStyle = p.color;
+          ctx.font = "bold 16px sans-serif";
+          ctx.fillText(p.name, 56, y);
+          y += 20;
+          ctx.fillStyle = "rgba(250,246,240,0.8)";
+          ctx.font = "13px sans-serif";
+          y = wrapCanvasText(ctx, `Solusi: ${p.sol}`, 56, y, 520, 18) + 14;
+        });
+      } else if (s.heuristics) {
+        s.heuristics.forEach(h => {
+          ctx.fillStyle = "#FDBA74";
+          ctx.font = "bold 14px sans-serif";
+          ctx.fillText(h.h, 56, y);
+          y += 18;
+          ctx.fillStyle = "rgba(250,246,240,0.8)";
+          ctx.font = "13px sans-serif";
+          y = wrapCanvasText(ctx, h.p, 56, y, 520, 17) + 10;
+        });
+      } else if (s.flows) {
+        s.flows.forEach(f => {
+          ctx.fillStyle = f.accent;
+          ctx.font = "bold 15px sans-serif";
+          ctx.fillText(f.role, 56, y);
+          y += 22;
+          ctx.fillStyle = "rgba(250,246,240,0.88)";
+          ctx.font = "14px sans-serif";
+          y = wrapCanvasText(ctx, f.steps, 56, y, 520, 20) + 22;
+        });
+      } else if (s.compare) {
+        s.compare.forEach(c => {
+          ctx.fillStyle = c.accent;
+          ctx.font = "bold 15px sans-serif";
+          ctx.fillText(c.label, 56, y);
+          y += 22;
+          ctx.fillStyle = "rgba(250,246,240,0.88)";
+          ctx.font = "14px sans-serif";
+          y = wrapCanvasText(ctx, c.text, 56, y, 520, 20) + 22;
+        });
+      } else if (s.stacks) {
+        s.stacks.forEach(st => {
+          ctx.fillStyle = "#FDBA74";
+          ctx.font = "bold 15px sans-serif";
+          ctx.fillText(st.h, 56, y);
+          y += 20;
+          ctx.fillStyle = "rgba(250,246,240,0.82)";
+          ctx.font = "13px sans-serif";
+          y = wrapCanvasText(ctx, st.p, 56, y, 520, 18) + 14;
+        });
+      } else if (s.demoLines) {
+        s.demoLines.forEach(line => {
+          ctx.fillStyle = "rgba(250,246,240,0.9)";
+          ctx.font = "14px sans-serif";
+          y = wrapCanvasText(ctx, "• " + line, 56, y, 530, 20) + 12;
+        });
+        y += 10;
+        ctx.fillStyle = "#D6B898";
+        ctx.font = "13px sans-serif";
+        wrapCanvasText(ctx, s.credits, 56, y, 530, 19);
+      }
+
+      ctx.fillStyle = "rgba(214,184,152,0.72)";
+      ctx.font = "12px monospace";
+      ctx.fillText(`SUKAntin · IMK Kelompok 9   |   SCENE ${String(s.id).padStart(2, "0")}/09   |   ${formatTime(currentTime)} / 01:12`, 56, H - 32);
+    }
+
+    function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight) {
+      const words = text.split(" ");
+      let line = "";
+      let curY = y;
+      for (let i = 0; i < words.length; i++) {
+        const testLine = line + words[i] + " ";
+        if (ctx.measureText(testLine).width > maxWidth && i > 0) {
+          ctx.fillText(line, x, curY);
+          line = words[i] + " ";
+          curY += lineHeight;
+        } else {
+          line = testLine;
+        }
+      }
+      ctx.fillText(line, x, curY);
+      return curY + lineHeight;
+    }
+
+    function toggleVideoExport() {
+      if (isExporting) {
+        stopVideoExport();
+        return;
+      }
+      try {
+        const expCanvas = document.getElementById("export-canvas");
+        const stream = expCanvas.captureStream(30);
+        const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+          ? "video/webm;codecs=vp9"
+          : "video/webm";
+        mediaRecorder = new MediaRecorder(stream, { mimeType });
+        recordedChunks = [];
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
+        mediaRecorder.onstop = () => {
+          const blob = new Blob(recordedChunks, { type: "video/webm" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "SUKAntin_3D_Presentasi_Kelompok9.webm";
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast("Video SUKAntin_3D_Presentasi_Kelompok9.webm berhasil diunduh!");
+        };
+
+        isExporting = true;
+        currentTime = 0;
+        isPlaying = true;
+        updatePlayButtonIcons();
+        mediaRecorder.start(200);
+        document.getElementById("export-label").textContent = "Stop & Simpan";
+        document.getElementById("export-dot").classList.add("animate-ping", "bg-red-400");
+        showToast("Merekam presentasi dari 00:00... Klik lagi untuk berhenti & unduh.");
+      } catch (err) {
+        showToast("Browser tidak mendukung perekaman MediaRecorder (.webm).");
+      }
+    }
+
+    function stopVideoExport() {
+      if (!isExporting) return;
+      isExporting = false;
+      if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+      document.getElementById("export-label").textContent = "Export Video (.webm)";
+      document.getElementById("export-dot").classList.remove("animate-ping", "bg-red-400");
+    }
+
+    function showToast(msg) {
+      const box = document.getElementById("toast-box");
+      box.textContent = msg;
+      box.classList.add("show");
+      clearTimeout(box._timer);
+      box._timer = setTimeout(() => box.classList.remove("show"), 3500);
+    }
+
+    /*************************************************************************
+     * 9. TRANSPORT CONTROLS & KEYBOARD SHORTCUTS
+     *************************************************************************/
+    function updatePlayButtonIcons() {
+      document.getElementById("icon-pause").classList.toggle("hidden", !isPlaying);
+      document.getElementById("icon-play").classList.toggle("hidden", isPlaying);
+    }
+
+    function setupControls() {
+      const ticksEl = document.getElementById("scrubber-ticks");
+      SCENES.forEach(s => {
+        if (s.start > 0) {
+          const tick = document.createElement("div");
+          tick.className = "scene-tick";
+          tick.style.left = `${(s.start / TOTAL_DURATION) * 100}%`;
+          ticksEl.appendChild(tick);
+        }
+      });
+
+      document.getElementById("btn-play-pause").addEventListener("click", () => {
+        if (currentTime >= TOTAL_DURATION - 0.05) currentTime = 0;
+        isPlaying = !isPlaying;
+        updatePlayButtonIcons();
+      });
+
+      const restartFn = () => {
+        currentTime = 0;
+        isPlaying = true;
+        updatePlayButtonIcons();
+      };
+      document.getElementById("btn-restart").addEventListener("click", restartFn);
+      document.getElementById("btn-replay-end").addEventListener("click", restartFn);
+
+      document.getElementById("btn-prev").addEventListener("click", () => {
+        const prevIdx = Math.max(0, activeSceneIndex - 1);
+        currentTime = SCENES[prevIdx].start + 0.01;
+      });
+      document.getElementById("btn-next").addEventListener("click", () => {
+        const nextIdx = Math.min(SCENES.length - 1, activeSceneIndex + 1);
+        currentTime = SCENES[nextIdx].start + 0.01;
+      });
+
+      document.getElementById("btn-speed").addEventListener("click", (e) => {
+        speedIndex = (speedIndex + 1) % speedOptions.length;
+        playbackSpeed = speedOptions[speedIndex];
+        e.currentTarget.textContent = `${playbackSpeed}x`;
+      });
+
+      document.getElementById("btn-clean").addEventListener("click", () => {
+        document.body.classList.toggle("clean-mode");
+        showToast("Clean Mode aktif — tekan tombol H untuk menampilkan kontrol kembali.");
+      });
+
+      document.getElementById("btn-export").addEventListener("click", toggleVideoExport);
+
+      const track = document.getElementById("scrubber-track");
+      track.addEventListener("click", (e) => {
+        const rect = track.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        currentTime = ratio * TOTAL_DURATION;
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") {
+          e.preventDefault();
+          if (currentTime >= TOTAL_DURATION - 0.05) currentTime = 0;
+          isPlaying = !isPlaying;
+          updatePlayButtonIcons();
+        } else if (e.code === "ArrowRight") {
+          const nextIdx = Math.min(SCENES.length - 1, activeSceneIndex + 1);
+          currentTime = SCENES[nextIdx].start + 0.01;
+        } else if (e.code === "ArrowLeft") {
+          const prevIdx = Math.max(0, activeSceneIndex - 1);
+          currentTime = SCENES[prevIdx].start + 0.01;
+        } else if (e.key === "h" || e.key === "H") {
+          document.body.classList.toggle("clean-mode");
+        }
+      });
+    }
+
+    /*************************************************************************
+     * 10. MASTER 60FPS ANIMATION LOOP
+     *************************************************************************/
+    function animate(timestamp) {
+      requestAnimationFrame(animate);
+      if (!lastFrameTimestamp) lastFrameTimestamp = timestamp;
+      const dt = Math.min(0.05, (timestamp - lastFrameTimestamp) / 1000);
+      lastFrameTimestamp = timestamp;
+
+      if (isPlaying) {
+        currentTime += dt * playbackSpeed;
+        if (currentTime >= TOTAL_DURATION) {
+          currentTime = TOTAL_DURATION;
+          isPlaying = false;
+          updatePlayButtonIcons();
+          if (isExporting) stopVideoExport();
+        }
+      }
+
+      updateSceneAndCamera(currentTime);
+      updateTransportUI();
+      renderer.render(scene, camera);
+
+      if (isExporting) drawExportCompositeFrame();
+    }
+
+    window.onload = function () {
+      initThree();
+      setupControls();
+      requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>

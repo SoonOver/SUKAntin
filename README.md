@@ -23,6 +23,13 @@ Demo pembeli berjalan penuh secara lokal (tanpa database); dashboard penjual dem
   <img src="assets/screenshots/09-login-penjual.png" width="18%" alt="Masuk aplikasi penjual" />
 </p>
 
+## Presentasi 3D
+
+Presentasi akhir IMK (Kelompok 9) berupa animasi 3D interaktif:
+[**Buka presentasi 3D**](https://soonover.github.io/SUKAntin/presentation/sukantinppt.html)
+
+Sumbernya ada di [`public/presentation/`](public/presentation/sukantinppt.html) dan ikut ter-deploy bersama demo web.
+
 ## Fitur
 
 **Pembeli**

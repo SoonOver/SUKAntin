@@ -5,11 +5,6 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      release:
-        description: 'Build release APK bertanda tangan (butuh secrets keystore)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -99,12 +94,7 @@ jobs:
           print(path.read_text())
           PY
 
-      - name: Build debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.release != true }}
-        run: npx tauri android build --debug --apk
-
-      - name: Prepare release signing
-        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
+      - name: Prepare signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -112,16 +102,33 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi. Lihat docs/RENCANA-PRODUK.md bagian rilis."
-            exit 1
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
+            KEYSTORE="$RUNNER_TEMP/upload-keystore.jks"
+            STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          else
+            # Tanpa keystore rilis, APK tetap installable dengan debug key.
+            # Tag v* tetap wajib keystore rilis karena untuk distribusi.
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi. Lihat docs/RENCANA-PRODUK.md bagian rilis."
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE_BASE64 belum diisi - APK memakai debug keystore."
+            KEYSTORE="$RUNNER_TEMP/debug.keystore"
+            keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" > /dev/null
+            STORE_PASSWORD=android
+            KEY_ALIAS=androiddebugkey
+            KEY_PASSWORD=android
           fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
           cat > src-tauri/gen/android/keystore.properties <<EOF
-          storeFile=$RUNNER_TEMP/upload-keystore.jks
-          storePassword=$ANDROID_KEYSTORE_PASSWORD
-          keyAlias=$ANDROID_KEY_ALIAS
-          keyPassword=$ANDROID_KEY_PASSWORD
+          storeFile=$KEYSTORE
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
           EOF
 
           python3 - <<'PY'
@@ -155,9 +162,8 @@ jobs:
               path.write_text(text)
           PY
 
-      - name: Build release APK
-        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
-        run: npx tauri android build --apk
+      - name: Build APK (release, per ABI)
+        run: npx tauri android build --apk --split-per-abi
 
       - name: Upload APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

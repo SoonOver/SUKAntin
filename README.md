@@ -5,7 +5,7 @@ Aplikasi pemesanan kantin kampus. Pembeli memesan menu dari beberapa kantin seka
 Tersedia sebagai PWA (web) dan APK Android lewat Tauri. Bahasa Indonesia, mobile-first.
 
 **Demo web:** https://soonover.github.io/SUKAntin/ · aplikasi penjual di [`/penjual/`](https://soonover.github.io/SUKAntin/penjual/)
-Demo berjalan penuh secara lokal (tanpa database); fitur server hanya aktif di aplikasi aslinya.
+Demo pembeli berjalan penuh secara lokal (tanpa database); dashboard penjual demo menampilkan data contoh tanpa mengirim aksi ke server. Fitur server hanya aktif di aplikasi aslinya.
 
 ## Tampilan
 
@@ -66,6 +66,15 @@ npm run dev            # penjual  -> http://localhost:5174
 
 Build produksi: `npm run build` (atau `cd penjual && npm run build`).
 Untuk build demo tanpa database: `VITE_DEMO_MODE=1 npm run build`.
+
+Test dan lint (dari root):
+
+```bash
+npm test        # Vitest + Testing Library
+npm run lint    # ESLint
+```
+
+Untuk tautan struk yang dibagikan dari APK, set `VITE_PUBLIC_APP_URL` ke URL deployment publik (lihat `.env.example`).
 
 ## Backend dan pembayaran
 

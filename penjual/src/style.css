@@ -92,6 +92,8 @@ button, a { touch-action: manipulation; }
 .bottom-nav { height: var(--nav-height); height: calc(var(--nav-height) + env(safe-area-inset-bottom)); padding: 7px 8px 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); position: absolute; z-index: 8; bottom: 0; left: 0; right: 0; display: grid; grid-template-columns: repeat(4, 1fr); align-items: center; border-top: 1px solid var(--line-light); background: rgba(255, 255, 255, .97); box-shadow: 0 -6px 18px rgba(49, 31, 17, .035); }
 .bottom-nav button { height: 52px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 3px; color: #9297a0; font-size: 9px; font-weight: 700; }
 .bottom-nav button.active { color: var(--orange); }
+/* Dashboard penjual punya 5 tab, bukan 4 seperti aplikasi pembeli. */
+.seller-nav { grid-template-columns: repeat(5, 1fr); }
 .nav-icon-wrap { position: relative; display: grid; place-items: center; height: 24px; }
 .nav-count { min-width: 16px; height: 16px; padding: 0 3px; display: grid; place-items: center; position: absolute; top: -5px; right: -10px; color: #fff; border: 2px solid #fff; border-radius: 20px; background: var(--orange); font-size: 8px; line-height: 1; font-style: normal; font-weight: 800; }
 .quick-cart-bar { width: min(calc(100% - 26px), 410px); min-height: 58px; padding: 8px 14px 8px 9px; position: absolute; z-index: 7; left: 50%; bottom: calc(var(--nav-height) + 8px); bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 8px); transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 16px; color: #fff; background: #242a2e; box-shadow: 0 10px 26px rgba(23, 26, 29, .22); text-align: left; }

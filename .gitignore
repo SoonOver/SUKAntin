@@ -6,6 +6,7 @@ site/
 # Rahasia lokal, keystore signing, dan env var
 .env
 .env.*
+!.env.example
 *.jks
 *.keystore
 *.b64

@@ -9,6 +9,7 @@ import {
   X, CircleHelp, Camera, CookingPot, ThumbsUp, LogOut,
 } from 'lucide-react';
 import { applyCatalog, assetUrl, getItem, getStall, menuItems, money, orderStatusMeta, paymentMethods, safeParse, safeStore, stalls } from './data.js';
+import { buildStatusShareUrl, canResumePayment, paymentStatusLabel, resolveShareBaseUrl, statusActionLabel } from './order-utils.js';
 import { DEMO_MODE, clearReceipts, createOrders, ensureSession, fetchOrders, fetchPayment, getOrderStatus, getReceipt, loadCatalog, resetSession, saveRating as saveRatingRemote, startMidtransPayment, subscribeOrders } from './backend.js';
 import './style.css';
 
@@ -24,7 +25,6 @@ const STORAGE = {
 
 const MAX_LINE_QTY = 20;
 const PENDING_ORDER_TTL = 10 * 60 * 1000;
-const PUBLIC_APP_URL = 'https://soonover.github.io/SUKAntin/';
 const CHECKOUT_KEY_STORAGE = 'sukantin.v2.checkoutKey';
 
 // Kunci idempotensi disimpan per tab supaya retry setelah reload tetap memakai kunci yang sama.
@@ -91,6 +91,7 @@ const orderErrorMessage = (error) => {
   if (text.includes('KERANJANG_KOSONG')) return 'Keranjangmu masih kosong.';
   if (text.includes('KERANJANG_TERLALU_BANYAK')) return 'Terlalu banyak item dalam satu pesanan.';
   if (text.includes('METODE_TIDAK_VALID')) return 'Metode pembayaran tidak didukung.';
+  if (text.includes('MEJA_TIDAK_VALID')) return 'Nomor meja tidak valid.';
   if (text.includes('TERLALU_BANYAK_PERMINTAAN')) return 'Terlalu banyak pesanan dalam waktu singkat. Tunggu sebentar lalu coba lagi.';
   if (text.includes('TIDAK_TERAUTENTIKASI') || text.includes('SESI_TIDAK_TERSEDIA')) return 'Sesi belum siap. Periksa koneksi lalu coba lagi.';
   if (/failed to fetch|networkerror|load failed|offline/i.test(text)) return 'Tidak ada koneksi. Periksa jaringan lalu coba lagi.';
@@ -104,37 +105,23 @@ const mergeRemoteOrders = (remote, local) => {
   return [...pending, ...remote];
 };
 
-const shareBaseUrl = () => {
-  const configured = import.meta.env.VITE_PUBLIC_APP_URL;
-  if (configured) return String(configured);
-  if (typeof window === 'undefined') return PUBLIC_APP_URL;
+const shareBaseUrl = () => resolveShareBaseUrl({
+  configured: import.meta.env.VITE_PUBLIC_APP_URL || '',
+  isTauri: IS_TAURI,
   // Di dalam Tauri window.location bukan alamat web yang bisa dibagikan.
-  if (IS_TAURI) return PUBLIC_APP_URL;
-  return `${window.location.origin}${window.location.pathname}`;
-};
-
-const statusActionLabel = (action) => ({
-  create: 'Pesanan dibuat',
-  terima: 'Diterima kantin',
-  proses: 'Sedang diproses',
-  siap: 'Siap diambil',
-  selesai: 'Selesai',
-  tolak: 'Ditolak kantin',
-  batal: 'Dibatalkan',
-  tunai_lunas: 'Tunai lunas',
-}[action] || action || 'Pembaruan status');
-
-const paymentStatusLabel = (status) => status === 'LUNAS' ? 'Lunas' : status === 'DIKEMBALIKAN' ? 'Dikembalikan' : 'Belum lunas';
+  origin: typeof window === 'undefined' ? '' : window.location.origin,
+  pathname: typeof window === 'undefined' ? '/' : window.location.pathname,
+});
 
 function FoodImage({ src, emoji = '🍽️', alt = '', className = '' }) {
-  const [broken, setBroken] = useState(false);
+  // Simpan src yang gagal dimuat: sumber baru otomatis dianggap belum rusak tanpa effect.
+  const [brokenSrc, setBrokenSrc] = useState(null);
   // '/images/...' perlu prefix BASE_URL agar benar di subpath (GitHub Pages) dan di root (Tauri).
   const resolved = assetUrl(src);
-  useEffect(() => setBroken(false), [resolved]);
   return (
     <div className={`food-image ${className}`} role={alt ? 'img' : undefined} aria-label={alt || undefined}>
       <span className="food-fallback" aria-hidden="true">{emoji}</span>
-      {resolved && !broken && <img src={resolved} alt="" loading="lazy" onError={() => setBroken(true)} />}
+      {resolved && brokenSrc !== resolved && <img src={resolved} alt="" loading="lazy" onError={() => setBrokenSrc(resolved)} />}
     </div>
   );
 }
@@ -444,7 +431,7 @@ function ScannerView({ onDetected, onInvalid }) {
   );
 }
 
-function App() {
+export function App() {
   const [initialStatus] = useState(() => readStatusFromUrl());
   const [page, setPage] = useState(() => (initialStatus ? 'orderStatus' : 'home'));
   const [cart, setCart] = useState(() => normalizeCart(safeParse(STORAGE.cart, {})));
@@ -686,6 +673,7 @@ function App() {
   }, [page, paymentExpiresAt]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- isi draft saat halaman profil dibuka
     if (page === 'profile') setProfileDraft(profileName);
   }, [page, profileName]);
 
@@ -875,6 +863,7 @@ function App() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- muat status dari URL sekali saat mount
     if (initialStatus?.code) loadOrderStatus(initialStatus.code, initialStatus.token);
     // Hanya sekali saat aplikasi dibuka dari tautan struk.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1086,6 +1075,35 @@ function App() {
     }
   };
 
+  // Buka halaman pembayaran untuk sekumpulan pesanan dan minta tautan Midtrans
+  // bila hanya ada satu pesanan (Snap dipanggil per order).
+  const openPaymentFlow = (paymentOrdersToPay, method) => {
+    const flow = ++paymentFlowRef.current;
+    setPaymentOrders(paymentOrdersToPay.map((order) => order.id));
+    setPaymentTotal(paymentOrdersToPay.reduce((sum, order) => sum + Number(order.total || 0), 0));
+    setMidtransPayment(null);
+    setPaymentDemo(false);
+    paymentExpiredForRef.current = null;
+    setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
+    setPaymentSeconds(600);
+    setModal(null);
+    navigate('payment');
+    if (paymentOrdersToPay.length !== 1) return;
+    const order = paymentOrdersToPay[0];
+    (async () => {
+      try {
+        // Halaman pembayaran manual langsung tampil; tautan Midtrans menyusul tanpa menahan navigasi.
+        const gateway = await startMidtransPayment({ orderId: order.id, method, customerName: profileName.trim() || undefined });
+        if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
+        if (gateway?.configured && gateway.redirect_url) {
+          setMidtransPayment({ orderId: order.id, orderCode: order.orderCode, redirectUrl: gateway.redirect_url });
+        } else if (gateway?.configured === false) {
+          setPaymentDemo(true);
+        }
+      } catch { /* Halaman pembayaran manual tetap tersedia. */ }
+    })();
+  };
+
   const proceedToPayment = async () => {
     if (!cartLines.length) return;
     const method = paymentMethod;
@@ -1102,30 +1120,15 @@ function App() {
     if (!DEMO_MODE && serverTotal !== cartTotal) {
       notify(`Harga diperbarui kantin. Total sekarang ${money(serverTotal)}.`);
     }
-    const flow = ++paymentFlowRef.current;
-    setPaymentOrders(created.map((order) => order.id));
-    setPaymentTotal(created.reduce((sum, order) => sum + order.total, 0));
-    setMidtransPayment(null);
-    setPaymentDemo(false);
-    paymentExpiredForRef.current = null;
-    setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
-    setPaymentSeconds(600);
-    setModal(null);
-    navigate('payment');
+    openPaymentFlow(created, method);
     // Jangan hapus keranjang baru bila isinya berubah saat request berjalan.
     setCart((previous) => (cartSignatureOf(previous) === cartSignature ? {} : previous));
-    if (created.length !== 1) return;
-    const order = created[0];
-    try {
-      // Halaman pembayaran manual langsung tampil; tautan Midtrans menyusul tanpa menahan navigasi.
-      const gateway = await startMidtransPayment({ orderId: order.id, method, customerName: profileName.trim() || undefined });
-      if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
-      if (gateway?.configured && gateway.redirect_url) {
-        setMidtransPayment({ orderId: order.id, orderCode: order.orderCode, redirectUrl: gateway.redirect_url });
-      } else if (gateway?.configured === false) {
-        setPaymentDemo(true);
-      }
-    } catch { /* Halaman pembayaran manual tetap tersedia. */ }
+  };
+
+  // Pesanan yang pembayarannya ditinggal bisa dibuka lagi dari detail pesanan.
+  const resumePayment = (order) => {
+    if (!canResumePayment(order)) return;
+    openPaymentFlow([order], order.paymentMethod || 'QRIS');
   };
 
   const retryMidtransPayment = async () => {
@@ -1235,6 +1238,7 @@ function App() {
       return;
     }
     const reason = cancelReason.startsWith('Lainnya') && cancelOtherText.trim() ? cancelOtherText.trim() : cancelReason;
+    // eslint-disable-next-line react-hooks/purity -- dipanggil dari event handler, bukan saat render
     const now = Date.now();
     setOrder(order.id, {
       status: 'MENUNGGU_PERSETUJUAN',
@@ -1299,15 +1303,9 @@ function App() {
 
   const shareOrder = async (order) => {
     const receipt = getReceipt(order.id);
-    let statusUrl = '';
-    if (receipt?.code && receipt?.token) {
-      try {
-        const url = new URL(shareBaseUrl());
-        url.searchParams.set('order', receipt.code);
-        url.searchParams.set('token', receipt.token);
-        statusUrl = url.toString();
-      } catch { statusUrl = ''; }
-    }
+    const statusUrl = receipt?.code && receipt?.token
+      ? buildStatusShareUrl(shareBaseUrl(), receipt.code, receipt.token)
+      : null;
     const text = `Pesanan ${order.orderCode || order.id} · ${money(order.total)}${statusUrl ? `\nCek status: ${statusUrl}` : ''}`;
     try {
       if (navigator.share) {
@@ -1645,6 +1643,7 @@ function App() {
             <div className="detail-payment-meta"><span>{result.payment_method === 'TRANSFER_VA' ? 'Transfer VA' : result.payment_method || 'Pembayaran'}</span><span className={`payment-state ${result.payment_status === 'LUNAS' ? 'paid' : result.payment_status === 'DIKEMBALIKAN' ? 'refunded' : 'unpaid'}`}>{paymentStatusLabel(result.payment_status)}</span></div>
             {result.table_number ? <div className="detail-table"><MapPin size={15} /> Meja {result.table_number}</div> : null}
             {result.note ? <p className="body-muted">Catatan: {result.note}</p> : null}
+            {result.cancellation_reason ? <p className="body-muted">Alasan pembatalan: {result.cancellation_reason}</p> : null}
           </section>
           {events.length > 0 && <section className="detail-order-card"><div className="detail-card-heading"><h2>Riwayat status</h2><span>{events.length} pembaruan</span></div>{events.map((event, index) => <div className="order-line" key={event.id || index}><span className="order-line-emoji"><Clock3 size={16} /></span><div className="order-line-title"><b>{statusActionLabel(event.action)}</b><small>{[typeof event.note === 'string' ? event.note : '', event.created_at ? shortDate(new Date(event.created_at).getTime()) : ''].filter(Boolean).join(' · ')}</small></div></div>)}</section>}
         </>}
@@ -1686,7 +1685,8 @@ function App() {
         <section className="detail-order-card"><div className="detail-card-heading"><h2>Rincian pesanan</h2><span>{getOrderLines(order).reduce((sum, line) => sum + line.qty, 0)} item</span></div>{renderOrderSummary(order, true)}<div className="detail-total"><span>Total pembayaran</span><strong>{money(order.total)}</strong></div><div className="detail-payment-meta"><span>Kode pesanan</span><b>{order.orderCode || order.id}</b></div><div className="detail-payment-meta"><span>{order.paymentMethod === 'TRANSFER_VA' ? 'Transfer VA' : order.paymentMethod}</span><span className={`payment-state ${order.paymentStatus === 'LUNAS' ? 'paid' : order.paymentStatus === 'DIKEMBALIKAN' ? 'refunded' : 'unpaid'}`}>{paymentStatusLabel(order.paymentStatus)}</span></div>{order.table && <div className="detail-table"><MapPin size={15} /> Pengantaran ke Meja {order.table}</div>}</section>
         {DEMO_MODE && order.status !== 'SELESAI' && order.status !== 'DIBATALKAN' && order.status !== 'MENUNGGU_PERSETUJUAN' && <div className="order-demo-panel"><div><Sparkles size={15} /><b>Mode demo interaktif</b></div><p>Tekan untuk melihat perubahan status pesanan dari kantin.</p>{nextStatus ? <button className="button button-primary button-full" type="button" onClick={() => advanceOrder(order)}>Simulasikan: {orderStatusMeta[nextStatus].label} <ArrowRight size={16} /></button> : <button className="button button-primary button-full" type="button" onClick={() => markOrderCollected(order)}>Saya sudah mengambil pesanan <Check size={16} /></button>}</div>}
         {order.status === 'SELESAI' && <div className="rating-action-card"><span className="rating-action-icon"><Star size={19} /></span><div><b>{allRated ? 'Rating sudah dikirim' : 'Bagaimana pengalamanmu?'}</b><p>{allRated ? 'Terima kasih sudah memberi masukan.' : 'Bantu kantin jadi lebih baik dengan rating.'}</p></div>{!allRated && <button className="button button-secondary" type="button" onClick={() => openRatingFor(order, stallIds.find((id) => !ratings.some((rating) => rating.orderId === order.id && rating.stallId === id)))}>Beri rating</button>}</div>}
-        {canCancel ? <button className="cancel-order-link" type="button" onClick={() => { setCancelReason('Salah menu / salah jumlah pesanan'); setCancelOtherText(''); openModal('cancelForm', { orderId: order.id }); }}>Ajukan pembatalan pesanan</button> : order.status !== 'DIBATALKAN' && order.status !== 'SELESAI' && order.status !== 'MENUNGGU_PERSETUJUAN' ? <button className="cancel-order-link" type="button" onClick={() => openModal('cancelNotAllowed')}>Pembatalan tidak tersedia setelah pesanan diproses</button> : null}
+        {canResumePayment(order) && <button className="button button-primary button-full" type="button" onClick={() => resumePayment(order)}><CreditCard size={16} /> Lanjutkan pembayaran</button>}
+        {canCancel ? (DEMO_MODE ? <button className="cancel-order-link" type="button" onClick={() => { setCancelReason('Salah menu / salah jumlah pesanan'); setCancelOtherText(''); openModal('cancelForm', { orderId: order.id }); }}>Ajukan pembatalan pesanan</button> : <button className="cancel-order-link" type="button" onClick={() => openModal('contactKantin', { orderId: order.id })}>Hubungi kantin untuk pembatalan</button>) : order.status !== 'DIBATALKAN' && order.status !== 'SELESAI' && order.status !== 'MENUNGGU_PERSETUJUAN' ? <button className="cancel-order-link" type="button" onClick={() => openModal('cancelNotAllowed')}>Pembatalan tidak tersedia setelah pesanan diproses</button> : null}
         <button className="cancel-order-link" type="button" onClick={() => openStatusCheck(order)}>Lihat struk & cek status pesanan</button>
         <button className="button button-secondary button-full back-to-orders" type="button" onClick={() => navigate('orders')}>Kembali ke pesanan</button>
       </div>
@@ -1778,6 +1778,7 @@ function App() {
         {modal.type === 'cancelApproved' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pembatalan disetujui</h2><p>Pesanan {modal.orderCode || modal.orderId} dibatalkan. Status pengembalian pembayaran, jika ada, tercatat di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'cancelRejected' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><span className="eyebrow">SIMULASI KEPUTUSAN KANTIN</span><h2>Pesanan tetap diproses</h2><p>Permintaan pembatalan {modal.orderCode || modal.orderId} ditolak. Pesanan kembali ke status diproses.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat pesanan</button></div>}
         {modal.type === 'cancelNotAllowed' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><h2>Pesanan sudah diproses</h2><p>Pesanan tidak bisa dibatalkan setelah kantin mulai menyiapkannya. Hubungi kantin jika kamu butuh bantuan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
+        {modal.type === 'contactKantin' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Store size={22} /></div><h2>Hubungi kantin</h2><p>Pembatalan diproses oleh kantin. Datangi kasir <b>{getStall(modalOrder?.stallId)?.name || 'kantin'}</b> dan sebutkan kode <b>{modalOrder?.orderCode || modal.orderId}</b>.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'ratingSent' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Star size={23} fill="currentColor" /></div><span className="eyebrow">TERIMA KASIH</span><h2>Rating terkirim!</h2><p>Masukanmu membantu {getStall(modal.entry?.stallId)?.name || 'kantin'} jadi lebih baik.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Selesai</button></div>}
         {modal.type === 'notifications' && <div className="simple-modal"><div className="modal-icon-wrap peach"><BellRing size={22} /></div><h2>{notificationsEnabled ? 'Pengingat pesanan aktif' : 'Pengingat pesanan nonaktif'}</h2><p>{notificationsEnabled ? 'Di demo ini, perubahan status ditampilkan langsung di halaman pesanan.' : 'Aktifkan pengingat dari Profil & pengaturan kapan saja.'}</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'scanHelp' && <div className="simple-modal"><div className="modal-icon-wrap lilac"><ScanLine size={23} /></div><h2>Butuh bantuan scan?</h2><p>Izinkan akses kamera saat diminta. Kalau kamera tidak tersedia, ketik nomor meja (1–99) atau gunakan simulasi.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Siap</button></div>}
@@ -1811,4 +1812,5 @@ function FlameIcon() { return <Flamelike />; }
 function TimerIcon() { return <span className="timer-icon"><Clock3 size={17} /></span>; }
 function SettingsIcon() { return <SlidersHorizontal size={17} />; }
 
-createRoot(document.getElementById('root')).render(<App />);
+const rootElement = document.getElementById('root');
+if (rootElement) createRoot(rootElement).render(<App />);

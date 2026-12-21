@@ -1,0 +1,15 @@
+import { defineConfig } from 'vitest/config';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  // penjual punya node_modules sendiri; pakai satu salinan React untuk semua test.
+  resolve: { dedupe: ['react', 'react-dom'] },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: './tests/setup.js',
+    css: false,
+    include: ['tests/**/*.test.{js,jsx}'],
+  },
+});

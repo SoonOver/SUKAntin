@@ -52,6 +52,12 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Aplikasi penjual punya service worker sendiri di scope /penjual/. Jangan
+  // tangani request-nya dari sini, agar fallback offline tidak menampilkan
+  // shell aplikasi pembeli.
+  const sellerPath = new URL('penjual/', self.registration.scope).pathname;
+  if (url.pathname.startsWith(sellerPath)) return;
+
   if (request.mode === 'navigate') {
     // Network-first, tetapi respons navigasi TIDAK ditulis ulang ke shell:
     // halaman error atau aplikasi lain di origin yang sama (penjual) tidak

@@ -317,6 +317,11 @@ begin
     raise exception 'METODE_TIDAK_VALID';
   end if;
 
+  -- Nomor meja opsional (ambil di kantin), tetapi harus masuk akal bila diisi.
+  if p_table_number is not null and (p_table_number < 1 or p_table_number > 99) then
+    raise exception 'MEJA_TIDAK_VALID';
+  end if;
+
   -- Idempotensi: kunci per (buyer, key) dijaga advisory lock agar dua request
   -- bersamaan tidak membuat dua kelompok pesanan.
   if v_idem is not null then
@@ -553,6 +558,7 @@ as $fn$
     'lines', o.lines,
     'table_number', o.table_number,
     'note', o.note,
+    'cancellation_reason', o.cancellation_reason,
     'created_at', o.created_at,
     'events', coalesce(
       (
@@ -996,6 +1002,16 @@ begin
     alter table public.payments add constraint payments_status_valid check (status in ('PENDING', 'PAID', 'FAILED', 'REFUNDED', 'PARTIAL_REFUND', 'SUPERSEDED')) not valid;
   end if;
 end $$;
+
+-- Satu rating per pesanan per kantin. Dedupe dulu (simpan id terbaru) agar
+-- index unik bisa dibuat di database lama.
+delete from public.ratings r
+using public.ratings d
+where r.order_id = d.order_id
+  and r.stall_id = d.stall_id
+  and r.id < d.id;
+create unique index if not exists ratings_order_stall_unique_idx
+  on public.ratings (order_id, stall_id);
 
 -- Pesanan baru dari RPC selalu menunggu persetujuan kantin; default lama
 -- ('DITERIMA') menyesatkan bila ada insert service role tanpa status eksplisit.

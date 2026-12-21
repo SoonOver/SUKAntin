@@ -11,6 +11,8 @@ import {
   getSellerSession, loadSellerProfile, onSellerAuthChange, sellerUpdateOrder, setMenuAvailability,
   signInSeller, signOutSeller, subscribeStallOrders,
 } from './backend.js';
+import { demoMenu, demoMenuIndex, demoOrders, demoProfile, demoStall } from './demo.js';
+import { displayOrderTotal } from './order-utils.js';
 import './style.css';
 
 const rupiah = (value) => `Rp${Number(value || 0).toLocaleString('id-ID')}`;
@@ -87,7 +89,7 @@ const TABS = [
 ];
 
 const orderActions = (order) => {
-  let actions = [];
+  let actions;
   switch (order.status) {
     case 'MENUNGGU_PERSETUJUAN': actions = ['tolak', 'terima']; break;
     case 'DITERIMA': actions = ['batal', 'proses']; break;
@@ -364,8 +366,7 @@ const OrderCard = memo(function OrderCard({ order, menuIndex, isNew, busy, onReq
       emoji: line.emoji || item?.emoji || '🍽️',
     };
   });
-  const itemsTotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0);
-  const total = order.total ?? itemsTotal;
+  const total = displayOrderTotal(order, lines);
   const itemCount = lines.reduce((sum, line) => sum + line.qty, 0);
   const actions = orderActions(order);
 
@@ -578,22 +579,22 @@ function EmptyState({ icon: Icon, title, text }) {
   );
 }
 
-function Dashboard({ profile, onLogout, loggingOut }) {
+function Dashboard({ profile, onLogout, loggingOut, demo = false }) {
   const stallId = profile.stallId;
-  const [orders, setOrders] = useState([]);
-  const [todayOrders, setTodayOrders] = useState([]);
-  const [menuIndex, setMenuIndex] = useState({});
-  const [stall, setStall] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [orders, setOrders] = useState(() => (demo ? demoOrders : []));
+  const [todayOrders, setTodayOrders] = useState(() => (demo ? demoOrders : []));
+  const [menuIndex, setMenuIndex] = useState(() => (demo ? demoMenuIndex : {}));
+  const [stall, setStall] = useState(() => (demo ? demoStall : null));
+  const [loading, setLoading] = useState(!demo);
   const [loadError, setLoadError] = useState('');
   const [tab, setTab] = useState('masuk');
-  const [connection, setConnection] = useState('connecting');
+  const [connection, setConnection] = useState(demo ? 'demo' : 'connecting');
   const [reconnectKey, setReconnectKey] = useState(0);
-  const [newIds, setNewIds] = useState(() => new Set());
+  const [newIds, setNewIds] = useState(() => (demo ? new Set(['demo-1']) : new Set()));
   const [busyIds, setBusyIds] = useState(() => new Set());
   const [sheet, setSheet] = useState(null);
   const [toast, setToast] = useState(null);
-  const [menuList, setMenuList] = useState([]);
+  const [menuList, setMenuList] = useState(() => (demo ? demoMenu : []));
   const [menuBusyIds, setMenuBusyIds] = useState(() => new Set());
 
   const toastTimer = useRef(null);
@@ -615,6 +616,7 @@ function Dashboard({ profile, onLogout, loggingOut }) {
   }, []);
 
   const loadOrders = useCallback(async ({ silent = false } = {}) => {
+    if (demo) return;
     const requestId = ++requestRef.current;
     if (!silent) setLoading(true);
     try {
@@ -639,16 +641,18 @@ function Dashboard({ profile, onLogout, loggingOut }) {
     } finally {
       if (aliveRef.current && requestId === requestRef.current) setLoading(false);
     }
-  }, [stallId]);
+  }, [demo, stallId]);
 
   const scheduleRefresh = useCallback(() => {
     window.clearTimeout(refreshTimer.current);
     refreshTimer.current = window.setTimeout(() => { loadOrders({ silent: true }); }, 350);
   }, [loadOrders]);
 
-  useEffect(() => { loadOrders(); }, [loadOrders]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch async; loading diset di awal permintaan
+  useEffect(() => { if (!demo) loadOrders(); }, [demo, loadOrders]);
 
   useEffect(() => {
+    if (demo) return undefined;
     let alive = true;
     fetchMenuIndex(stallId)
       .then((index) => { if (alive) setMenuIndex(index); })
@@ -660,11 +664,13 @@ function Dashboard({ profile, onLogout, loggingOut }) {
       .then((row) => { if (alive) setStall(row); })
       .catch(() => { /* Header memakai ID kantin sebagai cadangan. */ });
     return () => { alive = false; };
-  }, [stallId]);
+  }, [demo, stallId]);
 
   useEffect(() => {
+    if (demo) return undefined;
     let alive = true;
     let unsubscribe = () => {};
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- status koneksi eksternal sebelum subscribe
     setConnection('connecting');
     try {
       unsubscribe = subscribeStallOrders(stallId, (payload) => {
@@ -688,7 +694,7 @@ function Dashboard({ profile, onLogout, loggingOut }) {
       if (alive) setConnection('offline');
     }
     return () => { alive = false; unsubscribe(); };
-  }, [stallId, reconnectKey, scheduleRefresh]);
+  }, [demo, stallId, reconnectKey, scheduleRefresh]);
 
   useEffect(() => {
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
@@ -753,6 +759,11 @@ function Dashboard({ profile, onLogout, loggingOut }) {
       : 'Semua pesanan lunas';
 
   const runAction = useCallback(async (order, action, reason = null) => {
+    if (demo) {
+      setSheet(null);
+      showToast('Mode demo: aksi tidak dikirim ke server.');
+      return;
+    }
     if (!order?.id || pendingRef.current.has(order.id)) return;
     pendingRef.current.add(order.id);
     setBusyIds(new Set(pendingRef.current));
@@ -781,7 +792,7 @@ function Dashboard({ profile, onLogout, loggingOut }) {
       pendingRef.current.delete(order.id);
       if (aliveRef.current) setBusyIds(new Set(pendingRef.current));
     }
-  }, [scheduleRefresh, showToast]);
+  }, [demo, scheduleRefresh, showToast]);
 
   const requestAction = useCallback((kind, action, order) => setSheet({ kind, action, order }), []);
 
@@ -791,6 +802,10 @@ function Dashboard({ profile, onLogout, loggingOut }) {
   };
 
   const toggleMenuAvailability = async (item) => {
+    if (demo) {
+      showToast('Mode demo: perubahan menu tidak dikirim ke server.');
+      return;
+    }
     if (menuBusyIds.has(item.id)) return;
     setMenuBusyIds((previous) => new Set(previous).add(item.id));
     try {
@@ -820,9 +835,11 @@ function Dashboard({ profile, onLogout, loggingOut }) {
         <header className="page-header seller-header">
           <BrandLockup />
           <div className="header-right">
-            <button className="header-icon" type="button" onClick={onLogout} aria-label="Keluar dari akun penjual" disabled={loggingOut}>
-              {loggingOut ? <LoaderCircle className="spin" size={17} /> : <LogOut size={18} />}
-            </button>
+            {demo ? <span className="seller-count-pill">Demo</span> : (
+              <button className="header-icon" type="button" onClick={onLogout} aria-label="Keluar dari akun penjual" disabled={loggingOut}>
+                {loggingOut ? <LoaderCircle className="spin" size={17} /> : <LogOut size={18} />}
+              </button>
+            )}
           </div>
         </header>
 
@@ -835,7 +852,7 @@ function Dashboard({ profile, onLogout, loggingOut }) {
             </div>
             <div className={`seller-connection is-${connection}`}>
               <i aria-hidden="true" />
-              <span role="status">{connection === 'live' ? 'Realtime aktif' : connection === 'connecting' ? 'Menyambung…' : 'Terputus'}</span>
+              <span role="status">{connection === 'live' ? 'Realtime aktif' : connection === 'connecting' ? 'Menyambung…' : connection === 'demo' ? 'Mode demo' : 'Terputus'}</span>
               {connection === 'offline' && (
                 <button type="button" onClick={() => setReconnectKey((value) => value + 1)} aria-label="Sambungkan ulang realtime">
                   <RefreshCw size={12} />
@@ -843,6 +860,8 @@ function Dashboard({ profile, onLogout, loggingOut }) {
               )}
             </div>
           </section>
+
+          {demo && <div className="seller-notice"><ShieldCheck size={15} /><span>Mode demo · data contoh, aksi tidak dikirim ke server.</span></div>}
 
           <div className="seller-today" aria-label="Ringkasan hari ini">
             <div><ReceiptText size={14} /><span>Pesanan</span><b>{report.count}</b></div>
@@ -993,12 +1012,13 @@ function Dashboard({ profile, onLogout, loggingOut }) {
   );
 }
 
-function App() {
+export function App() {
   const [auth, setAuth] = useState({ loading: true, session: null, profile: null, error: '' });
   const [loggingOut, setLoggingOut] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
 
   useEffect(() => {
+    if (DEMO_MODE) return undefined;
     let alive = true;
 
     getSellerSession()
@@ -1078,6 +1098,11 @@ function App() {
     }
   };
 
+  // Demo GitHub Pages: tampilkan dashboard dengan data contoh, tanpa login.
+  if (DEMO_MODE) {
+    return <Dashboard demo profile={demoProfile} onLogout={() => {}} loggingOut={false} />;
+  }
+
   if (auth.loading) return <Splash />;
 
   if (!auth.session) return <LoginScreen onLogin={handleLogin} notice={auth.error} />;
@@ -1126,4 +1151,5 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && !window.__TAURI_INTE
   navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+const rootElement = document.getElementById('root');
+if (rootElement) createRoot(rootElement).render(<App />);

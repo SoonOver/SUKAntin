@@ -5,8 +5,11 @@ import {
   startOfDayWIB,
   summarizeRelations,
 } from './aggregate.js';
+import { assertStallAvailable, mapAdminApiError } from './validate.js';
 
 const ACTIVE_STATUSES = ['MENUNGGU_PERSETUJUAN', 'DITERIMA', 'DIPROSES', 'SIAP'];
+
+const fail = (code, status = 400) => { throw Object.assign(new Error(code), { code, status }); };
 
 export const createStore = ({ supabase, env = process.env, fetchImpl = fetch } = {}) => {
   if (!supabase) throw new Error('SUPABASE_TIDAK_TERSEDIA');
@@ -17,15 +20,27 @@ export const createStore = ({ supabase, env = process.env, fetchImpl = fetch } =
     return data || [];
   };
 
-  const listAuthUsers = async () => {
+  // Panggilan Auth Admin API memakai service key di sisi server saja.
+  const adminApi = async (path, init = {}) => {
     const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
     const key = env.SUPABASE_SERVICE_ROLE_KEY || '';
     if (!base || !key) throw new Error('SUPABASE_TIDAK_TERSEDIA');
-    const response = await fetchImpl(`${base}/auth/v1/admin/users?per_page=200`, {
-      headers: { apikey: key, Authorization: `Bearer ${key}` },
+    const response = await fetchImpl(`${base}${path}`, {
+      ...init,
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
     });
+    const body = await response.json().catch(() => null);
+    return { response, body };
+  };
+
+  const listAuthUsers = async () => {
+    const { response, body } = await adminApi('/auth/v1/admin/users?per_page=200');
     if (!response.ok) throw new Error(`AUTH_ADMIN_${response.status}`);
-    const body = await response.json();
     return Array.isArray(body) ? body : Array.isArray(body?.users) ? body.users : [];
   };
 
@@ -116,6 +131,69 @@ export const createStore = ({ supabase, env = process.env, fetchImpl = fetch } =
         query(supabase.from('order_events').select('id, action, status, note, actor_role, created_at').eq('order_id', order.id).order('created_at')),
       ]);
       return { order, payments, events };
+    },
+
+    async createStall(data) {
+      const rows = await query(supabase.from('stalls').insert(data).select());
+      if (!rows.length) fail('KANTIN_GAGAL_DISIMPAN', 500);
+      return rows[0];
+    },
+
+    async updateStall(id, data) {
+      const rows = await query(supabase.from('stalls').update(data).eq('id', id).select());
+      if (!rows.length) fail('KANTIN_TIDAK_ADA', 404);
+      return rows[0];
+    },
+
+    async createSellerAccount({ email, password, stallId, displayName }) {
+      const [stalls, profiles] = await Promise.all([
+        query(supabase.from('stalls').select('id')),
+        query(supabase.from('profiles').select('user_id, role, stall_id')),
+      ]);
+      if (!stalls.some((stall) => stall.id === stallId)) fail('KANTIN_TIDAK_ADA', 404);
+      assertStallAvailable(profiles.filter((profile) => profile.role === 'penjual'), stallId, null);
+
+      const { response, body } = await adminApi('/auth/v1/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          password,
+          email_confirm: true,
+          user_metadata: displayName ? { display_name: displayName } : {},
+        }),
+      });
+      if (!response.ok || !body?.id) {
+        fail(mapAdminApiError(body?.msg || body?.message || body?.error), 400);
+      }
+
+      const updated = await query(supabase.from('profiles')
+        .update({ role: 'penjual', stall_id: stallId, ...(displayName ? { display_name: displayName } : {}) })
+        .eq('user_id', body.id)
+        .select('user_id'));
+      if (!updated.length) fail('PROFIL_GAGAL_DIPERBARUI', 500);
+      return { userId: body.id, email, stallId };
+    },
+
+    async relinkSeller(userId, stallId) {
+      const rows = await query(supabase.from('profiles')
+        .select('user_id, role, stall_id')
+        .eq('user_id', String(userId)));
+      const profile = rows[0];
+      if (!profile || profile.role !== 'penjual') fail('AKUN_TIDAK_ADA', 404);
+
+      if (stallId) {
+        const stalls = await query(supabase.from('stalls').select('id').eq('id', stallId));
+        if (!stalls.length) fail('KANTIN_TIDAK_ADA', 404);
+        const sellers = await query(supabase.from('profiles').select('user_id, stall_id').eq('role', 'penjual'));
+        assertStallAvailable(sellers, stallId, profile.user_id);
+      }
+
+      const updated = await query(supabase.from('profiles')
+        .update({ stall_id: stallId })
+        .eq('user_id', profile.user_id)
+        .select('user_id, stall_id'));
+      if (!updated.length) fail('AKUN_GAGAL_DIPERBARUI', 500);
+      return { userId: profile.user_id, stallId };
     },
   };
 };

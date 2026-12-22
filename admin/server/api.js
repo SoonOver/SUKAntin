@@ -1,4 +1,5 @@
 import express from 'express';
+import { validateNewAccount, validateRelink, validateStallInput } from './validate.js';
 
 const wrap = (handler) => async (req, res) => {
   try {
@@ -37,6 +38,23 @@ export const createApi = ({ store, auth }) => {
       return;
     }
     res.json({ data: detail });
+  }));
+
+  router.post('/admin/kantin', wrap(async (req, res) => {
+    const data = validateStallInput(req.body, { create: true });
+    res.json({ data: await store.createStall(data) });
+  }));
+  router.patch('/admin/kantin/:id', wrap(async (req, res) => {
+    const data = validateStallInput(req.body);
+    res.json({ data: await store.updateStall(String(req.params.id).toUpperCase(), data) });
+  }));
+  router.post('/admin/akun', wrap(async (req, res) => {
+    const data = validateNewAccount(req.body);
+    res.json({ data: await store.createSellerAccount(data) });
+  }));
+  router.patch('/admin/akun/:id', wrap(async (req, res) => {
+    const { stallId } = validateRelink(req.body);
+    res.json({ data: await store.relinkSeller(req.params.id, stallId) });
   }));
 
   return router;

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AppShell } from './components/AppShell.jsx';
 import { api } from './lib/api.js';
 import { Login } from './pages/Login.jsx';
+import { Overview } from './pages/Overview.jsx';
 
 const TITLES = { overview: 'Ringkasan', canteens: 'Kantin', accounts: 'Akun Penjual', orders: 'Pesanan' };
 
@@ -17,12 +18,19 @@ export function App() {
 
   if (!loggedIn) return <Login onSuccess={() => setLoggedIn(true)} />;
 
-  return (
-    <AppShell page={page} onNavigate={setPage} onLogout={logout}>
+  const renderPage = () => {
+    if (page === 'overview') return <Overview />;
+    return (
       <section className="admin-page">
         <h1>{TITLES[page] || 'Ringkasan'}</h1>
         <p className="admin-muted">Halaman ini segera diisi.</p>
       </section>
+    );
+  };
+
+  return (
+    <AppShell page={page} onNavigate={setPage} onLogout={logout}>
+      {renderPage()}
     </AppShell>
   );
 }

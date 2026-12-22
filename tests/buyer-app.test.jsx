@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { App } from '../src/main.jsx';
-import { fetchOrders } from '../src/backend.js';
+import { fetchOrders, startMidtransPayment } from '../src/backend.js';
 
 vi.mock('../src/backend.js', () => ({
   DEMO_MODE: false,
@@ -64,5 +64,40 @@ describe('detail pesanan', () => {
     await openOrderDetail();
     expect(screen.queryByRole('button', { name: /Ajukan pembatalan pesanan/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Hubungi kantin/ })).toBeInTheDocument();
+  });
+
+  test('release tidak menawarkan simulasi saat gateway belum dikonfigurasi', async () => {
+    startMidtransPayment.mockResolvedValueOnce({ configured: false, mode: 'demo' });
+    const user = await openOrderDetail();
+    await user.click(screen.getByRole('button', { name: /Lanjutkan pembayaran/ }));
+    expect(await screen.findByText(/Pembayaran digital belum tersedia/, { selector: 'b' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Saya sudah bayar/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pembayaran simulasi/)).not.toBeInTheDocument();
+  });
+});
+
+describe('teks mode release', () => {
+  test('menyembunyikan tombol simulasi scan', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /Scan meja/ }));
+    expect(screen.queryByRole('button', { name: /Coba simulasi scan Meja 10/ })).not.toBeInTheDocument();
+  });
+
+  test('memakai label reset data lokal, bukan demo', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Profil' }));
+    expect(screen.getByRole('button', { name: /Reset data lokal/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Reset data demo/ })).not.toBeInTheDocument();
+  });
+
+  test('tidak menyebut demo di bantuan notifikasi', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = screen.getByRole('navigation', { name: 'Navigasi utama' });
+    await user.click(within(nav).getByRole('button', { name: /Pesanan/ }));
+    await user.click(screen.getByRole('button', { name: 'Notifikasi' }));
+    expect(screen.queryByText(/Di demo ini/)).not.toBeInTheDocument();
   });
 });

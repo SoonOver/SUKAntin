@@ -385,7 +385,7 @@ function ScannerView({ onDetected, onInvalid }) {
           }, 750);
         } catch {
           setDetectorAvailable(false);
-          setCameraMessage('Pembaca QR tidak tersedia di browser ini. Gunakan nomor meja manual atau simulasi.');
+          setCameraMessage('Pembaca QR tidak tersedia di browser ini. Gunakan nomor meja manual di bawah.');
         }
       } else {
         setDetectorAvailable(false);
@@ -428,7 +428,7 @@ function ScannerView({ onDetected, onInvalid }) {
         <label htmlFor="manual-table">Atau masukkan nomor meja</label>
         <div className="manual-table-input"><MapPin size={17} /><input id="manual-table" inputMode="numeric" pattern="[0-9]*" min="1" max="99" placeholder="Contoh: 10" value={manualTable} onChange={(event) => setManualTable(event.target.value)} /><button className="button button-primary" type="submit">Pakai meja</button></div>
       </form>
-      <button className="demo-scan-link" type="button" onClick={() => onDetected(10)}>Coba simulasi scan Meja 10</button>
+      {DEMO_MODE && <button className="demo-scan-link" type="button" onClick={() => onDetected(10)}>Coba simulasi scan Meja 10</button>}
     </div>
   );
 }
@@ -485,6 +485,7 @@ export function App() {
   // true hanya bila server menyatakan Midtrans belum dikonfigurasi (mode demo).
   // Saat gateway aktif, status LUNAS HANYA boleh datang dari webhook/realtime.
   const [paymentDemo, setPaymentDemo] = useState(false);
+  const [paymentUnavailable, setPaymentUnavailable] = useState(false);
   const [midtransPayment, setMidtransPayment] = useState(null);
   const [statusLookup, setStatusLookup] = useState(() => initialStatus || { code: '', token: '' });
   const [statusResult, setStatusResult] = useState(null);
@@ -1085,6 +1086,7 @@ export function App() {
     setPaymentTotal(paymentOrdersToPay.reduce((sum, order) => sum + Number(order.total || 0), 0));
     setMidtransPayment(null);
     setPaymentDemo(false);
+    setPaymentUnavailable(false);
     paymentExpiredForRef.current = null;
     setPaymentExpiresAt(Date.now() + 10 * 60 * 1000);
     setPaymentSeconds(600);
@@ -1100,7 +1102,12 @@ export function App() {
         if (gateway?.configured && gateway.redirect_url) {
           setMidtransPayment({ orderId: order.id, orderCode: order.orderCode, redirectUrl: gateway.redirect_url });
         } else if (gateway?.configured === false) {
-          setPaymentDemo(true);
+          // Simulasi hanya untuk build demo; release tanpa gateway harus jujur.
+          if (DEMO_MODE) setPaymentDemo(true);
+          else {
+            setPaymentUnavailable(true);
+            setPaymentExpiresAt(null);
+          }
         }
       } catch { /* Halaman pembayaran manual tetap tersedia. */ }
     })();
@@ -1142,9 +1149,14 @@ export function App() {
       if (paymentFlowRef.current !== flow || pageRef.current !== 'payment') return;
       if (gateway?.configured && gateway.redirect_url) {
         setPaymentDemo(false);
+        setPaymentUnavailable(false);
         setMidtransPayment({ orderId, orderCode: orders.find((order) => order.id === orderId)?.orderCode, redirectUrl: gateway.redirect_url });
       } else if (gateway?.configured === false) {
-        setPaymentDemo(true);
+        if (DEMO_MODE) setPaymentDemo(true);
+        else {
+          setPaymentUnavailable(true);
+          setPaymentExpiresAt(null);
+        }
       }
     } catch {
       notify('Gagal menghubungi penyedia pembayaran. Coba lagi.');
@@ -1183,6 +1195,8 @@ export function App() {
     paymentFlowRef.current += 1;
     paymentExpiredForRef.current = null;
     setMidtransPayment(null);
+    setPaymentDemo(false);
+    setPaymentUnavailable(false);
     setPaymentExpiresAt(null);
     setPaymentSeconds(600);
     setPaymentOrders([]);
@@ -1195,6 +1209,8 @@ export function App() {
     paymentFlowRef.current += 1;
     paymentExpiredForRef.current = null;
     setMidtransPayment(null);
+    setPaymentDemo(false);
+    setPaymentUnavailable(false);
     setPaymentExpiresAt(null);
     setPaymentSeconds(600);
     setPaymentOrders([]);
@@ -1369,7 +1385,7 @@ export function App() {
     // Picu ulang langganan realtime dengan identitas anonim yang baru.
     setSessionEpoch((value) => value + 1);
     setProfileName(''); setNotificationsEnabled(true); modalRef.current = null; setModal(null); navigate('home');
-    notify('Data demo SUKAntin sudah direset.');
+    notify(DEMO_MODE ? 'Data demo SUKAntin sudah direset.' : 'Data lokal SUKAntin sudah direset.');
   };
 
   const filteredMenu = useMemo(() => {
@@ -1575,14 +1591,14 @@ export function App() {
     return (
       <div className="standard-page payment-page">
       <PageHeader title={paymentMethod === 'QRIS' ? 'Pembayaran QRIS' : 'Transfer Virtual Account'} onBack={pageBack} right={<span className="secure-mini"><ShieldCheck size={14} /> Aman</span>} />
-      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(paymentTotal)}</strong><small>{midtransPayment ? `Pesanan ${midtransPayment.orderCode || midtransPayment.orderId} menunggu pembayaran.` : 'Pesanan sudah dibuat. Selesaikan pembayaran sebelum waktu habis.'}</small></div>
-      {paymentExpiresAt && <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>}
-      {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={openPaymentUrl}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>}
-      {!midtransPayment && <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>}
-      {!midtransPayment && paymentDemo && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
-      {!midtransPayment && paymentDemo && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
+      <div className="payment-amount-card"><span>Total yang harus dibayar</span><strong>{money(paymentTotal)}</strong><small>{midtransPayment ? `Pesanan ${midtransPayment.orderCode || midtransPayment.orderId} menunggu pembayaran.` : paymentUnavailable ? 'Pesanan sudah dibuat. Pembayaran digital belum tersedia.' : 'Pesanan sudah dibuat. Selesaikan pembayaran sebelum waktu habis.'}</small></div>
+      {paymentExpiresAt && !paymentUnavailable && <div className="payment-deadline"><TimerIcon /><span>{paymentSeconds === 0 ? 'Kode pembayaran kedaluwarsa' : 'Batas waktu pembayaran'}</span><b className={paymentSeconds < 60 ? 'timer-warning' : ''}>{formatCountdown(paymentSeconds)}</b></div>}
+      {midtransPayment ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">MIDTRANS</span><div><b>Halaman pembayaran Midtrans</b><small>QRIS atau Virtual Account diproses Midtrans</small></div></div><p className="demo-label"><Info size={14} /> Setelah membayar, kembali ke aplikasi. Status dicek otomatis tiap 3 detik.</p><button className="button button-primary button-full" type="button" onClick={openPaymentUrl}>Buka halaman pembayaran <ArrowRight size={16} /></button></div> : paymentUnavailable ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">!</span><div><b>Pembayaran digital belum tersedia</b><small>Gateway pembayaran belum dikonfigurasi</small></div></div><p className="demo-label"><Info size={14} /> Pesananmu sudah tersimpan. Hubungi kantin untuk menyelesaikan pembayaran.</p><button className="button button-secondary button-full" type="button" onClick={() => navigate('orders')}>Lihat pesanan</button></div> : paymentDemo ? (paymentMethod === 'QRIS' ? <div className="qris-card"><div className="qris-card-heading"><span className="qris-mark">QRIS</span><div><b>Scan untuk membayar</b><small>Buka e-wallet atau mobile banking</small></div></div><div className="qr-frame"><QRPreview /><span className="qr-demo-stamp">DEMO</span></div><p className="demo-label"><Info size={14} /> Kode ini hanya ilustrasi, bukan QR pembayaran asli.</p></div> : <div className="va-card"><span className="va-bank-mark">S</span><div className="va-bank-copy"><b>Bank SUKPay</b><small>Virtual Account SUKAntin</small></div><div className="va-divider" /><small>Nomor Virtual Account</small><div className="va-number"><strong>8808 1234 5678 0017</strong><button type="button" onClick={async () => { try { await navigator.clipboard.writeText('8808123456780017'); notify('Nomor VA disalin.'); } catch { notify('Nomor VA: 8808 1234 5678 0017'); } }} aria-label="Salin nomor VA"><Copy size={16} /></button></div><div className="va-owner">a.n. <b>SUKAntin</b></div></div>) : null}
+      {paymentDemo && <div className="payment-instructions"><h2>Petunjuk pembayaran</h2>{(paymentMethod === 'QRIS' ? ['Buka aplikasi e-wallet atau mobile banking.', 'Pilih menu Scan QRIS dan arahkan ke kode.', 'Periksa nominal sebelum mengonfirmasi.'] : ['Buka mobile banking atau ATM pilihanmu.', 'Pilih Transfer Virtual Account.', 'Masukkan nomor VA dan periksa nominal.']).map((step, index) => <div className="instruction-row" key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div>}
+      {paymentDemo && <button className="button button-primary button-full payment-confirm" type="button" onClick={completeDigitalPayment}><Check size={17} /> Saya sudah bayar</button>}
+      {paymentDemo && <><button className="demo-payment-link" type="button" onClick={() => openModal('paymentDemo')}>Mode demo: coba status pembayaran gagal / kedaluwarsa</button>
       <p className="secure-note"><ShieldCheck size={14} /> Pembayaran simulasi. Tidak ada uang yang ditagihkan.</p></>}
-      {!midtransPayment && !paymentDemo && <div className="payment-waiting"><p className="demo-label"><Info size={14} /> Menunggu tautan pembayaran dari penyedia. Status akan diperbarui otomatis.</p><button className="button button-secondary button-full" type="button" onClick={retryMidtransPayment}>Muat ulang tautan pembayaran</button></div>}
+      {!midtransPayment && !paymentDemo && !paymentUnavailable && <div className="payment-waiting"><p className="demo-label"><Info size={14} /> Menunggu tautan pembayaran dari penyedia. Status akan diperbarui otomatis.</p><button className="button button-secondary button-full" type="button" onClick={retryMidtransPayment}>Muat ulang tautan pembayaran</button></div>}
       </div>
     );
   };
@@ -1736,8 +1752,8 @@ export function App() {
       <section className="profile-section"><div className="profile-section-title"><UserRound size={17} /><h3>Nama panggilan</h3></div><form className="profile-name-form" onSubmit={(event) => { event.preventDefault(); setProfileName(profileDraft.trim().slice(0, 32)); notify('Nama profil diperbarui.'); }}><input maxLength="32" aria-label="Nama panggilan" placeholder="Contoh: Rani" value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} /><button className="button button-primary" type="submit">Simpan</button></form></section>
       <section className="profile-section"><div className="profile-section-title"><SettingsIcon /><h3>Preferensi</h3></div><button className="settings-row" type="button" aria-pressed={notificationsEnabled} onClick={() => setNotificationsEnabled((value) => !value)}><span className="settings-row-icon"><BellRing size={17} /></span><span><b>Pengingat pesanan</b><small>{notificationsEnabled ? 'Aktif di perangkat ini' : 'Nonaktif'}</small></span><span className={`toggle-switch ${notificationsEnabled ? 'on' : ''}`}><i /></span></button><button className="settings-row" type="button" onClick={() => navigate('favorites')}><span className="settings-row-icon"><Heart size={17} /></span><span><b>Menu favorit</b><small>{favorites.length} menu tersimpan</small></span><ChevronRight size={17} /></button></section>
       <section className="profile-section install-section"><div className="profile-section-title"><Download size={17} /><h3>Aplikasi SUKAntin</h3></div>{IS_TAURI ? <p>Kamu memakai aplikasi Android SUKAntin. Menu, keranjang, dan pesanan tersimpan di perangkat ini.</p> : <><p>Pasang aplikasi agar lebih cepat dibuka dan tetap bisa melihat menu saat koneksi terbatas.</p><button className="button button-primary button-full" type="button" onClick={handleInstall}><Download size={16} /> Pasang di perangkat</button></>}<div className="offline-status"><span className={online ? 'online-dot' : 'offline-dot'} />{online ? 'Koneksi aktif' : 'Sedang offline'} · data lokal tetap tersedia</div></section>
-      <button className="reset-data-button" type="button" onClick={() => openModal('resetData')}><LogOut size={16} /> Reset data demo</button>
-      <div className="profile-footnote"><ShieldCheck size={15} /><span>{DEMO_MODE ? 'Mode demo: keranjang, profil, dan pesanan tersimpan di perangkat ini.' : 'Keranjang dan profil tersimpan di perangkat ini; pesanan tersinkron dengan kantin.'}<br />SUKAntin versi 0.1.0 · Aplikasi demo<br />Foto stok: Pexels — Kelvin Agustinus & Gita Nu.</span></div>
+      <button className="reset-data-button" type="button" onClick={() => openModal('resetData')}><LogOut size={16} /> {DEMO_MODE ? 'Reset data demo' : 'Reset data lokal'}</button>
+      <div className="profile-footnote"><ShieldCheck size={15} /><span>{DEMO_MODE ? 'Mode demo: keranjang, profil, dan pesanan tersimpan di perangkat ini.' : 'Keranjang dan profil tersimpan di perangkat ini; pesanan tersinkron dengan kantin.'}<br />SUKAntin versi 0.1.0{DEMO_MODE ? ' · Aplikasi demo' : ''}<br />Foto stok: Pexels — Kelvin Agustinus & Gita Nu.</span></div>
     </div>
   );
 
@@ -1772,7 +1788,7 @@ export function App() {
         {modal.type === 'cancelPayment' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={22} /></div><h2>Batalkan pembayaran?</h2><p>Pesananmu sudah tersimpan. Kamu bisa melanjutkan pembayaran nanti dari halaman pesanan.</p><div className="modal-action-stack"><button className="button button-secondary button-full" type="button" onClick={closeModal}>Lanjutkan bayar</button><button className="text-button" type="button" onClick={() => { cancelDigitalPayment(); notify('Pembayaran dibatalkan.'); }}>Ya, kembali ke daftar pesanan</button></div></div>}
         {modal.type === 'paymentSuccess' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Check size={25} /></div><span className="eyebrow">{modal.demo ? 'SIMULASI PEMBAYARAN' : 'PEMBAYARAN TERVERIFIKASI'}</span><h2>Berhasil dibayar!</h2><p>Pesanan <b>{modal.orderCode || modal.orderId}</b> sudah diteruskan ke kantin.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat status pesanan <ArrowRight size={16} /></button></div>}
         {modal.type === 'cashCreated' && <div className="simple-modal success-modal"><div className="modal-icon-wrap peach"><Banknote size={24} /></div><span className="eyebrow">PESANAN BERHASIL DIBUAT</span><h2>Bayar di kasir kantin</h2><p>Pesanan <b>{modal.orderCode || modal.orderId}</b> siap. Tunjukkan tagihan tunai di detail pesanan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Lihat tagihan <ArrowRight size={16} /></button></div>}
-        {modal.type === 'paymentFail' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={23} /></div><span className="eyebrow">SIMULASI PEMBAYARAN</span><h2>Pembayaran belum berhasil</h2><p>Pesananmu tetap tersimpan. Coba lagi sebelum waktu habis.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={closeModal}>Coba lagi</button><button className="text-button" type="button" onClick={() => openModal('cancelPayment')}>Batalkan pembayaran</button></div></div>}
+        {modal.type === 'paymentFail' && <div className="simple-modal"><div className="modal-icon-wrap warning"><TriangleAlert size={23} /></div><span className="eyebrow">STATUS PEMBAYARAN</span><h2>Pembayaran belum berhasil</h2><p>Pesananmu tetap tersimpan. Coba lagi sebelum waktu habis.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={closeModal}>Coba lagi</button><button className="text-button" type="button" onClick={() => openModal('cancelPayment')}>Batalkan pembayaran</button></div></div>}
         {modal.type === 'paymentExpired' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Clock3 size={23} /></div><span className="eyebrow">BATAS WAKTU HABIS</span><h2>Kode pembayaran kedaluwarsa</h2><p>Waktu pembayaran sudah berakhir. Pesananmu tetap tersimpan dan bisa dibayar nanti.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={leavePayment}>Lihat pesanan <ReceiptText size={15} /></button><button className="text-button" type="button" onClick={leavePayment}>Tutup</button></div></div>}
         {modal.type === 'paymentDemo' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Sparkles size={22} /></div><span className="eyebrow">MODE DEMO</span><h2>Coba alur pembayaran</h2><p>Pilih hasil simulasi. Tidak ada pembayaran sungguhan.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={completeDigitalPayment}><Check size={16} /> Pembayaran sukses</button><button className="button button-secondary button-full" type="button" onClick={() => openModal('paymentFail')}>Simulasikan gagal</button><button className="button button-secondary button-full" type="button" onClick={() => { setPaymentExpiresAt(Date.now() + 250); closeModal(); }}>Simulasikan kedaluwarsa</button></div></div>}
         {modal.type === 'tableConfirm' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><MapPin size={23} /></div><span className="eyebrow">QR MEJA TERBACA</span><h2>Meja {modal.table} terdeteksi</h2><p>Pesananmu akan ditautkan ke Meja {modal.table}. Kamu masih bisa mengubahnya nanti.</p><div className="modal-action-stack"><button className="button button-primary button-full" type="button" onClick={acceptTable}>Pakai Meja {modal.table}</button><button className="text-button" type="button" onClick={closeModal}>Pilih nanti</button></div></div>}
@@ -1782,10 +1798,10 @@ export function App() {
         {modal.type === 'cancelNotAllowed' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Info size={22} /></div><h2>Pesanan sudah diproses</h2><p>Pesanan tidak bisa dibatalkan setelah kantin mulai menyiapkannya. Hubungi kantin jika kamu butuh bantuan.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'contactKantin' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Store size={22} /></div><h2>Hubungi kantin</h2><p>Pembatalan diproses oleh kantin. Datangi kasir <b>{getStall(modalOrder?.stallId)?.name || 'kantin'}</b> dan sebutkan kode <b>{modalOrder?.orderCode || modal.orderId}</b>.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'ratingSent' && <div className="simple-modal success-modal"><div className="modal-icon-wrap success"><Star size={23} fill="currentColor" /></div><span className="eyebrow">TERIMA KASIH</span><h2>Rating terkirim!</h2><p>Masukanmu membantu {getStall(modal.entry?.stallId)?.name || 'kantin'} jadi lebih baik.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Selesai</button></div>}
-        {modal.type === 'notifications' && <div className="simple-modal"><div className="modal-icon-wrap peach"><BellRing size={22} /></div><h2>{notificationsEnabled ? 'Pengingat pesanan aktif' : 'Pengingat pesanan nonaktif'}</h2><p>{notificationsEnabled ? 'Di demo ini, perubahan status ditampilkan langsung di halaman pesanan.' : 'Aktifkan pengingat dari Profil & pengaturan kapan saja.'}</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
+        {modal.type === 'notifications' && <div className="simple-modal"><div className="modal-icon-wrap peach"><BellRing size={22} /></div><h2>{notificationsEnabled ? 'Pengingat pesanan aktif' : 'Pengingat pesanan nonaktif'}</h2><p>{notificationsEnabled ? 'Perubahan status pesanan tampil langsung di halaman pesanan. Pengingat latar belum tersedia di versi ini.' : 'Aktifkan pengingat dari Profil & pengaturan kapan saja.'}</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
         {modal.type === 'scanHelp' && <div className="simple-modal"><div className="modal-icon-wrap lilac"><ScanLine size={23} /></div><h2>Butuh bantuan scan?</h2><p>Izinkan akses kamera saat diminta. Kalau kamera tidak tersedia, ketik nomor meja (1–99) atau gunakan simulasi.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Siap</button></div>}
         {modal.type === 'installHelp' && <div className="simple-modal"><div className="modal-icon-wrap peach"><Download size={22} /></div><h2>Pasang SUKAntin</h2><p>Di Chrome Android, buka menu <b>⋮</b> lalu pilih <b>Tambahkan ke layar utama</b> atau <b>Instal aplikasi</b>.</p><button className="button button-primary button-full" type="button" onClick={closeModal}>Mengerti</button></div>}
-        {modal.type === 'resetData' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Trash2 size={22} /></div><h2>Reset data demo?</h2><p>Keranjang, pesanan, favorit, dan rating di perangkat ini akan dihapus. Tindakan ini tidak bisa dibatalkan.</p><div className="modal-action-stack"><button className="button button-danger button-full" type="button" onClick={clearLocalData}>Reset semua data</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Jangan dulu</button></div></div>}
+        {modal.type === 'resetData' && <div className="simple-modal"><div className="modal-icon-wrap warning"><Trash2 size={22} /></div><h2>{DEMO_MODE ? 'Reset data demo?' : 'Reset data lokal?'}</h2><p>Keranjang, pesanan, favorit, dan rating di perangkat ini akan dihapus. Tindakan ini tidak bisa dibatalkan.</p><div className="modal-action-stack"><button className="button button-danger button-full" type="button" onClick={clearLocalData}>Reset semua data</button><button className="button button-secondary button-full" type="button" onClick={closeModal}>Jangan dulu</button></div></div>}
       </Sheet>
     );
   };

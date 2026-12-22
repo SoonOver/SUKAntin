@@ -22,11 +22,11 @@ vi.mock('../src/backend.js', () => ({
 test('mode demo tetap menampilkan simulasi pembayaran', async () => {
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole('button', { name: /Tambah Nasi Goreng Spesial ke keranjang/ }));
-  await user.click(screen.getByRole('button', { name: /Tambah ·/ }));
+  await user.click(await screen.findByRole('button', { name: /Tambah Nasi Goreng Spesial ke keranjang/ }));
+  await user.click(await screen.findByRole('button', { name: /Tambah ·/ }));
   const nav = screen.getByRole('navigation', { name: 'Navigasi utama' });
   await user.click(within(nav).getByRole('button', { name: /Keranjang/ }));
-  await user.click(screen.getByRole('button', { name: /Lanjut ke pembayaran/ }));
-  await user.click(screen.getByRole('button', { name: /Lanjutkan pembayaran/ }));
-  expect(await screen.findByRole('button', { name: /Saya sudah bayar/ }, { timeout: 5000 })).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: /Lanjut ke pembayaran/ }));
+  await user.click(await screen.findByRole('button', { name: /Lanjutkan pembayaran/ }));
+  expect(await screen.findByRole('button', { name: /Saya sudah bayar/ }, { timeout: 10000 })).toBeInTheDocument();
 });

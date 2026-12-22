@@ -1,3 +1,5 @@
+export const checkSession = async (fetcher = api) => !(await fetcher('/api/session')).error;
+
 export const api = async (path, { method = 'GET', body, headers } = {}) => {
   try {
     const response = await fetch(path, {

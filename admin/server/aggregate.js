@@ -159,7 +159,7 @@ export const summarizeRelations = (stalls = [], menuItems = [], orders = []) => 
   for (const stall of Array.isArray(stalls) ? stalls : []) {
     nodes.push({ id: `kantin-${stall.id}`, kind: 'kantin', label: stall.name || stall.id, stallId: stall.id });
     const menus = menuCount.get(stall.id) || 0;
-    nodes.push({ id: `menu-${stall.id}`, kind: 'menu', label: `Menu ${stall.name || stall.id}`, count: menus });
+    nodes.push({ id: `menu-${stall.id}`, kind: 'menu', label: `Menu ${stall.name || stall.id}`, count: menus, stallId: stall.id });
     edges.push({ from: `kantin-${stall.id}`, to: `menu-${stall.id}`, count: menus });
   }
 

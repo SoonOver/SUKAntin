@@ -83,7 +83,7 @@ export function Overview() {
         <button type="button" aria-pressed={view === 'relations'} className={view === 'relations' ? 'selected' : ''} onClick={() => { setView('relations'); setSelected(null); }}>Relasi</button>
       </div>
       <div className="overview-grid">
-        {view === 'flow' ? <FlowDiagram flow={data?.flow} /> : <RelationDiagram relations={data?.relations} onSelect={setSelected} />}
+        {view === 'flow' ? <FlowDiagram flow={data?.flow} onSelect={setSelected} /> : <RelationDiagram relations={data?.relations} onSelect={setSelected} />}
         <ExceptionRail items={data?.exceptions || []} />
       </div>
       <DetailDrawer selected={selected} orders={data?.orders || []} onClose={() => setSelected(null)} />

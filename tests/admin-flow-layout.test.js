@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { layoutFlow } from '../admin/src/lib/flow-layout.js';
+import { filterOrdersForNode, layoutFlow } from '../admin/src/lib/flow-layout.js';
 
 const flow = {
   orderNodes: [
@@ -21,4 +21,17 @@ test('layout memetakan node status ke posisi tetap dan edge ke id', () => {
 test('data kosong tetap menghasilkan node dengan count 0, bukan kanvas blank', () => {
   const { nodes } = layoutFlow({ orderNodes: [], paymentNodes: [], edges: [], empty: true });
   expect(nodes.some((n) => n.data.count === 0)).toBe(true);
+});
+
+test('filter node status mencakup semua kantin, node relasi menyaring kantin', () => {
+  const orders = [
+    { id: '1', stallId: 'A', status: 'DITERIMA' },
+    { id: '2', stallId: 'B', status: 'DITERIMA' },
+    { id: '3', stallId: 'A', status: 'SIAP' },
+  ];
+  expect(filterOrdersForNode(orders, { kind: 'order', status: 'DITERIMA' }).map((o) => o.id)).toEqual(['1', '2']);
+  expect(filterOrdersForNode(orders, { kind: 'order', stallId: 'A', status: 'DITERIMA' }).map((o) => o.id)).toEqual(['1']);
+  expect(filterOrdersForNode(orders, { kind: 'kantin', stallId: 'A' }).map((o) => o.id)).toEqual(['1', '3']);
+  expect(filterOrdersForNode(orders, { kind: 'menu', stallId: 'B' }).map((o) => o.id)).toEqual(['2']);
+  expect(filterOrdersForNode(orders, { kind: 'lain' })).toEqual([]);
 });

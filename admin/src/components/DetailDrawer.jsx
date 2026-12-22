@@ -1,14 +1,11 @@
 import { X } from 'lucide-react';
+import { filterOrdersForNode } from '../lib/flow-layout.js';
 import { rupiah, STATUS_LABEL } from '../lib/format.js';
 
 export function DetailDrawer({ selected, orders = [], onClose }) {
   if (!selected) return null;
   const data = selected.data || {};
-  const related = orders.filter((order) => {
-    if (data.kind === 'kantin' || data.kind === 'menu') return order.stallId === data.stallId;
-    if (data.kind === 'order') return order.stallId === data.stallId && order.status === data.status;
-    return false;
-  });
+  const related = filterOrdersForNode(orders, data);
 
   return (
     <aside className="detail-drawer" role="dialog" aria-label="Detail node">

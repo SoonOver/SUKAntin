@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell.jsx';
-import { api } from './lib/api.js';
+import { api, checkSession } from './lib/api.js';
 import { Accounts } from './pages/Accounts.jsx';
 import { Canteens } from './pages/Canteens.jsx';
 import { Login } from './pages/Login.jsx';
@@ -11,15 +11,26 @@ const TITLES = { overview: 'Ringkasan', canteens: 'Kantin', accounts: 'Akun Penj
 
 export function App() {
   const [page, setPage] = useState('overview');
-  const [loggedIn, setLoggedIn] = useState(false);
+  const [session, setSession] = useState('checking');
+
+  // Cookie sesi bertahan 12 jam; pulihkan setelah reload alih-alih memaksa login ulang.
+  useEffect(() => {
+    let alive = true;
+    checkSession().then((ok) => { if (alive) setSession(ok ? 'in' : 'out'); });
+    return () => { alive = false; };
+  }, []);
 
   const logout = async () => {
     await api('/api/logout', { method: 'POST' });
-    setLoggedIn(false);
+    setSession('out');
     setPage('overview');
   };
 
-  if (!loggedIn) return <Login onSuccess={() => setLoggedIn(true)} />;
+  if (session === 'checking') {
+    return <div className="login-screen"><p className="admin-muted">Memeriksa sesi…</p></div>;
+  }
+
+  if (session === 'out') return <Login onSuccess={() => setSession('in')} />;
 
   const renderPage = () => {
     if (page === 'overview') return <Overview />;

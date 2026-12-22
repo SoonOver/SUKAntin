@@ -50,6 +50,13 @@ describe('auth API admin', () => {
     const cookie = await loginCookie(app);
     expect((await request(app).get('/api/admin/overview').set('Cookie', cookie)).status).toBe(200);
   });
+
+  test('sesi bisa dicek dengan cookie', async () => {
+    const { app } = buildApp();
+    expect((await request(app).get('/api/session')).status).toBe(401);
+    const cookie = await loginCookie(app);
+    expect((await request(app).get('/api/session').set('Cookie', cookie)).status).toBe(200);
+  });
 });
 
 describe('endpoint tulis admin', () => {

@@ -10,6 +10,7 @@ const EMPTY = {
 const ERROR_LABEL = {
   KANTIN_TIDAK_VALID: 'Data kantin tidak valid. Periksa ID dan nama.',
   KANTIN_TIDAK_ADA: 'Kantin tidak ditemukan. Muat ulang daftar.',
+  KANTIN_SUDAH_ADA: 'ID kantin sudah dipakai. Pilih ID lain.',
   KANTIN_GAGAL_DISIMPAN: 'Kantin gagal disimpan. Coba lagi.',
   TIDAK_TERHUBUNG: 'Tidak bisa menghubungi server admin.',
 };

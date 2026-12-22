@@ -16,7 +16,7 @@ function StatusNode({ data }) {
 
 const nodeTypes = { status: StatusNode };
 
-export function FlowDiagram({ flow }) {
+export function FlowDiagram({ flow, onSelect }) {
   const { nodes, edges, empty } = useMemo(() => layoutFlow(flow), [flow]);
   const decoratedEdges = useMemo(
     () => edges.map((edge) => ({ ...edge, markerEnd: { type: MarkerType.ArrowClosed, color: '#b8a99c' }, labelBgStyle: { fill: '#faf6f0' } })),
@@ -36,7 +36,12 @@ export function FlowDiagram({ flow }) {
           nodeTypes={nodeTypes}
           fitView
           nodesConnectable={false}
+          nodesDraggable={false}
           elementsSelectable={false}
+          onNodeClick={(event, node) => {
+            if (String(node.id).startsWith('pay-')) return;
+            onSelect?.({ id: node.id, data: { kind: 'order', status: node.data.status, label: node.data.label } });
+          }}
         >
           <Background gap={18} color="#e7dcd2" />
           <Controls showInteractive={false} />

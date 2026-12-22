@@ -55,6 +55,12 @@ export const layoutFlow = (flow = {}) => {
   return { nodes, edges, empty: flow.empty !== false };
 };
 
+export const filterOrdersForNode = (orders = [], data = {}) => (Array.isArray(orders) ? orders : []).filter((order) => {
+  if (data.kind === 'kantin' || data.kind === 'menu') return Boolean(data.stallId) && order.stallId === data.stallId;
+  if (data.kind === 'order') return order.status === data.status && (!data.stallId || order.stallId === data.stallId);
+  return false;
+});
+
 export const layoutRelations = (relations = {}) => {
   const sourceNodes = Array.isArray(relations.nodes) ? relations.nodes : [];
   const sourceEdges = Array.isArray(relations.edges) ? relations.edges : [];

@@ -16,6 +16,7 @@ export const createApi = ({ store, auth }) => {
   const router = express.Router();
   router.post('/login', auth.login);
   router.post('/logout', auth.logout);
+  router.get('/session', auth.requireAuth, (req, res) => res.json({ data: { ok: true } }));
 
   router.use('/admin', auth.requireAuth);
 

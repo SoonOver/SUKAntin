@@ -13,6 +13,7 @@ const ERROR_LABEL = {
   KANTIN_SUDAH_PUNYA_PENJUAL: 'Kantin itu sudah punya penjual.',
   EMAIL_SUDAH_TERDAFTAR: 'Email sudah terdaftar sebagai akun.',
   AKUN_GAGAL_DIBUAT: 'Akun gagal dibuat. Coba lagi.',
+  PROFIL_GAGAL_DIPERBARUI: 'Akun gagal disiapkan dan sudah dibatalkan. Coba lagi.',
   AKUN_TIDAK_ADA: 'Akun penjual tidak ditemukan.',
   AKUN_GAGAL_DIPERBARUI: 'Akun gagal diperbarui.',
   TIDAK_TERHUBUNG: 'Tidak bisa menghubungi server admin.',

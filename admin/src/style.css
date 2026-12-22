@@ -250,6 +250,24 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .credential-list dd { margin: 0; word-break: break-all; }
 .credential-list code { padding: 1px 5px; border-radius: 5px; background: #f4ece4; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
+/* ---------- Pesanan ---------- */
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.filter-bar input, .filter-bar select { height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); font-size: 12px; }
+.filter-bar input { flex: 1; min-width: 180px; }
+.row-clickable { cursor: pointer; }
+.detail-panel { width: min(480px, 100%); }
+.detail-list { display: grid; grid-template-columns: 96px 1fr; gap: 7px 10px; margin: 0 0 16px; font-size: 12px; }
+.detail-list dt { color: var(--muted); font-weight: 700; }
+.detail-list dd { margin: 0; }
+.detail-heading { margin: 16px 0 8px; font-size: 13px; }
+.detail-lines, .event-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.detail-lines li, .event-list li { display: grid; gap: 1px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fdfbf8; font-size: 12px; }
+.detail-lines li span { color: var(--ink-soft); }
+.detail-lines li small, .event-list li small { color: var(--muted); font-size: 11px; }
+.detail-total { display: flex; justify-content: space-between; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.event-list li b { font-size: 12px; }
+.event-list li span { color: var(--ink-soft); font-size: 11px; }
+
 @media (max-width: 640px) {
   .form-grid { grid-template-columns: 1fr; }
 }

@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 import { clock } from '../lib/format.js';
+import { DetailDrawer } from '../components/DetailDrawer.jsx';
 import { ExceptionRail } from '../components/ExceptionRail.jsx';
 import { FlowDiagram } from '../components/FlowDiagram.jsx';
 import { KpiStrip } from '../components/KpiStrip.jsx';
+import { RelationDiagram } from '../components/RelationDiagram.jsx';
 
 export function Overview() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [view, setView] = useState('flow');
+  const [selected, setSelected] = useState(null);
   const aliveRef = useRef(true);
 
   const load = useCallback(async ({ silent = false } = {}) => {
@@ -28,6 +32,7 @@ export function Overview() {
 
   useEffect(() => {
     aliveRef.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- muat data eksternal saat mount
     load();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') load({ silent: true });
@@ -73,10 +78,15 @@ export function Overview() {
       </header>
       {error && <div className="admin-error" role="alert">Data terakhir gagal diperbarui ({error}).</div>}
       <KpiStrip kpis={data?.kpis} />
+      <div className="view-switch" role="group" aria-label="Tampilan diagram">
+        <button type="button" aria-pressed={view === 'flow'} className={view === 'flow' ? 'selected' : ''} onClick={() => { setView('flow'); setSelected(null); }}>Alur</button>
+        <button type="button" aria-pressed={view === 'relations'} className={view === 'relations' ? 'selected' : ''} onClick={() => { setView('relations'); setSelected(null); }}>Relasi</button>
+      </div>
       <div className="overview-grid">
-        <FlowDiagram flow={data?.flow} />
+        {view === 'flow' ? <FlowDiagram flow={data?.flow} /> : <RelationDiagram relations={data?.relations} onSelect={setSelected} />}
         <ExceptionRail items={data?.exceptions || []} />
       </div>
+      <DetailDrawer selected={selected} orders={data?.orders || []} onClose={() => setSelected(null)} />
     </div>
   );
 }

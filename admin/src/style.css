@@ -181,3 +181,28 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-head { flex-direction: column; align-items: flex-start; }
 }
+
+/* ---------- Tampilan relasi & drawer ---------- */
+.view-switch { display: inline-flex; gap: 3px; margin-bottom: 12px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #f3ebe3; }
+.view-switch button { padding: 6px 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; transition: background 120ms ease, color 120ms ease; }
+.view-switch button.selected { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(28, 25, 23, .08); }
+
+.relation-node { display: grid; gap: 2px; min-width: 130px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 11px; background: #fff; box-shadow: 0 4px 12px rgba(28, 25, 23, .05); cursor: pointer; }
+.relation-node span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.relation-node b { font-size: 12px; }
+.relation-node strong { color: var(--accent); font-size: 16px; }
+.relation-node.is-kantin { border-color: #e99d78; }
+.relation-node.is-menu { border-color: #d8c9bc; }
+.relation-node.is-order { border-color: #8fb8d8; }
+
+.detail-drawer { position: fixed; z-index: 40; top: 0; right: 0; bottom: 0; width: min(360px, 100%); overflow-y: auto; padding: 18px; border-left: 1px solid var(--line); background: var(--paper); box-shadow: -12px 0 34px rgba(28, 25, 23, .12); animation: drawer-in 180ms ease-out; }
+@keyframes drawer-in { from { transform: translateX(16px); opacity: .6; } to { transform: none; opacity: 1; } }
+.detail-drawer header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.detail-drawer h2 { margin: 2px 0 0; font-size: 17px; letter-spacing: -.01em; }
+.detail-drawer header button { padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.drawer-kind { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.drawer-list { display: grid; gap: 7px; margin: 10px 0 0; padding: 0; list-style: none; }
+.drawer-list li { display: grid; gap: 1px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fdfbf8; }
+.drawer-list li b { font-size: 12px; }
+.drawer-list li span { color: var(--ink-soft); font-size: 11px; }
+.drawer-list li small { color: var(--muted); font-size: 11px; }

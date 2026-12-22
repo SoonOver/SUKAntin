@@ -1,13 +1,15 @@
 import { useMemo } from 'react';
-import { Background, Controls, MarkerType, ReactFlow } from '@xyflow/react';
+import { Background, Controls, Handle, MarkerType, Position, ReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { layoutFlow } from '../lib/flow-layout.js';
 
 function StatusNode({ data }) {
   return (
     <div className={`status-node is-${String(data.status || '').toLowerCase()}`}>
+      <Handle type="target" position={Position.Left} />
       <span>{data.label}</span>
       <strong>{data.count}</strong>
+      <Handle type="source" position={Position.Right} />
     </div>
   );
 }

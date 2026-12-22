@@ -54,3 +54,32 @@ export const layoutFlow = (flow = {}) => {
 
   return { nodes, edges, empty: flow.empty !== false };
 };
+
+export const layoutRelations = (relations = {}) => {
+  const sourceNodes = Array.isArray(relations.nodes) ? relations.nodes : [];
+  const sourceEdges = Array.isArray(relations.edges) ? relations.edges : [];
+  const columns = {
+    kantin: sourceNodes.filter((node) => node.kind === 'kantin'),
+    menu: sourceNodes.filter((node) => node.kind === 'menu'),
+    order: sourceNodes.filter((node) => node.kind === 'order'),
+  };
+  const spacing = { kantin: 150, menu: 110, order: 90 };
+  const x = { kantin: 0, menu: 280, order: 560 };
+
+  const nodes = Object.entries(columns).flatMap(([kind, list]) => list.map((node, index) => ({
+    id: node.id,
+    type: 'relation',
+    position: { x: x[kind], y: index * spacing[kind] },
+    data: { label: node.label, kind, count: node.count ?? null, stallId: node.stallId, status: node.status },
+  })));
+
+  const edges = sourceEdges.map((edge) => ({
+    id: `${edge.from}-${edge.to}`,
+    source: edge.from,
+    target: edge.to,
+    label: String(edge.count),
+    type: 'smoothstep',
+  }));
+
+  return { nodes, edges };
+};

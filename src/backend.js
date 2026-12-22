@@ -271,6 +271,27 @@ export const fetchPayment = async (orderId) => {
 };
 
 let channelSeq = 0;
+
+// Katalog (kantin + menu) bisa berubah dari dashboard admin: muat ulang saat realtime memberi tahu.
+export const subscribeCatalog = (onChange, onStatus) => {
+  if (DEMO_MODE) return () => {};
+  const topic = `catalog-sync-${Date.now()}-${++channelSeq}`;
+  const notify = (payload) => { if (typeof onChange === 'function') onChange(payload); };
+  const channel = backend
+    .channel(topic)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'stalls' }, notify)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, notify)
+    .subscribe((status) => {
+      if (typeof onStatus === 'function') onStatus(status);
+    });
+  let removed = false;
+  return () => {
+    if (removed) return;
+    removed = true;
+    backend.removeChannel(channel);
+  };
+};
+
 export const subscribeOrders = (onChange, onStatus) => {
   if (DEMO_MODE) return () => {};
   // Topik unik per langganan supaya dua subscribe tidak bertabrakan.

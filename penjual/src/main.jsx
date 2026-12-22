@@ -9,7 +9,7 @@ import {
 import {
   DEMO_MODE, fetchMenuIndex, fetchStall, fetchStallMenu, fetchStallOrders, fetchTodayOrders,
   getSellerSession, loadSellerProfile, onSellerAuthChange, sellerUpdateOrder, setMenuAvailability,
-  signInSeller, signOutSeller, subscribeStallOrders,
+  signInSeller, signOutSeller, subscribeSellerProfile, subscribeStallData, subscribeStallOrders,
 } from './backend.js';
 import { demoMenu, demoMenuIndex, demoOrders, demoProfile, demoStall } from './demo.js';
 import { displayOrderTotal } from './order-utils.js';
@@ -651,20 +651,42 @@ function Dashboard({ profile, onLogout, loggingOut, demo = false }) {
   // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch async; loading diset di awal permintaan
   useEffect(() => { if (!demo) loadOrders(); }, [demo, loadOrders]);
 
+  const loadMenu = useCallback(async () => {
+    if (demo) return;
+    const [indexResult, listResult, stallResult] = await Promise.allSettled([
+      fetchMenuIndex(stallId),
+      fetchStallMenu(stallId),
+      fetchStall(stallId),
+    ]);
+    if (!aliveRef.current) return;
+    if (indexResult.status === 'fulfilled') setMenuIndex(indexResult.value || {});
+    if (listResult.status === 'fulfilled') setMenuList(listResult.value || []);
+    if (stallResult.status === 'fulfilled') setStall(stallResult.value);
+  }, [demo, stallId]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- muat data eksternal saat mount
+    loadMenu();
+  }, [loadMenu]);
+
+  // Perubahan katalog dari admin/perangkat lain langsung dimuat ulang.
   useEffect(() => {
     if (demo) return undefined;
-    let alive = true;
-    fetchMenuIndex(stallId)
-      .then((index) => { if (alive) setMenuIndex(index); })
-      .catch(() => { /* Nama menu tetap tampil dari baris pesanan bila katalog gagal dimuat. */ });
-    fetchStallMenu(stallId)
-      .then((rows) => { if (alive) setMenuList(rows); })
-      .catch(() => { /* Tab menu menampilkan daftar kosong bila gagal. */ });
-    fetchStall(stallId)
-      .then((row) => { if (alive) setStall(row); })
-      .catch(() => { /* Header memakai ID kantin sebagai cadangan. */ });
-    return () => { alive = false; };
-  }, [demo, stallId]);
+    let timer = null;
+    const schedule = () => {
+      if (!aliveRef.current) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = null; loadMenu(); }, 300);
+    };
+    let unsubscribe = () => {};
+    try { unsubscribe = subscribeStallData(stallId, schedule); } catch { /* Refresh saat fokus tetap ada. */ }
+    window.addEventListener('focus', schedule);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      unsubscribe();
+      window.removeEventListener('focus', schedule);
+    };
+  }, [demo, stallId, loadMenu]);
 
   useEffect(() => {
     if (demo) return undefined;
@@ -1060,6 +1082,17 @@ export function App() {
 
     return () => { alive = false; unsubscribe(); };
   }, []);
+
+  // Admin bisa memindahkan akun ke kantin lain saat penjual sedang masuk.
+  useEffect(() => {
+    if (DEMO_MODE || !auth.session?.user?.id) return undefined;
+    const unsubscribe = subscribeSellerProfile(auth.session.user.id, () => {
+      loadSellerProfile()
+        .then((profile) => setAuth((previous) => ({ ...previous, profile, error: profile ? '' : previous.error })))
+        .catch(() => { /* Tetap pakai profil lama sampai dimuat ulang. */ });
+    });
+    return unsubscribe;
+  }, [auth.session]);
 
   const handleLogin = async (email, password) => {
     const session = await signInSeller(email, password);

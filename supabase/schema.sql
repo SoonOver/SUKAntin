@@ -1061,3 +1061,23 @@ begin
     alter publication supabase_realtime add table public.order_events;
   end if;
 end $$;
+
+-- Katalog dan profil juga realtime: dashboard admin mengubahnya dan aplikasi
+-- pembeli/penjual harus melihat perubahan tanpa reload.
+do $$
+begin
+  if exists (
+    select 1 from pg_publication
+    where pubname = 'supabase_realtime' and not puballtables
+  ) then
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'stalls') then
+      alter publication supabase_realtime add table public.stalls;
+    end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'menu_items') then
+      alter publication supabase_realtime add table public.menu_items;
+    end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'profiles') then
+      alter publication supabase_realtime add table public.profiles;
+    end if;
+  end if;
+end $$;

@@ -1,8 +1,8 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { App } from '../src/main.jsx';
-import { fetchOrders, startMidtransPayment } from '../src/backend.js';
+import { fetchOrders, loadCatalog, startMidtransPayment, subscribeCatalog } from '../src/backend.js';
 
 vi.mock('../src/backend.js', () => ({
   DEMO_MODE: false,
@@ -17,6 +17,7 @@ vi.mock('../src/backend.js', () => ({
   resetSession: vi.fn(async () => {}),
   saveRating: vi.fn(async () => {}),
   startMidtransPayment: vi.fn(async () => ({ configured: true, redirect_url: 'https://pay.example/x' })),
+  subscribeCatalog: vi.fn(() => () => {}),
   subscribeOrders: vi.fn(() => () => {}),
 }));
 
@@ -50,6 +51,7 @@ const openOrderDetail = async () => {
 };
 
 beforeEach(() => {
+  vi.clearAllMocks();
   fetchOrders.mockResolvedValue([order]);
 });
 
@@ -73,6 +75,20 @@ describe('detail pesanan', () => {
     expect(await screen.findByText(/Pembayaran digital belum tersedia/, { selector: 'b' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Saya sudah bayar/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/Pembayaran simulasi/)).not.toBeInTheDocument();
+  });
+});
+
+describe('katalog realtime', () => {
+  test('perubahan katalog dari realtime memuat ulang data', async () => {
+    loadCatalog.mockResolvedValue({
+      stalls: [{ id: 'A', name: 'Kantin A', category: 'Nasi', rating: 5, queue: 1, estimate: 10, color: '#D9470F', emoji: '🍛' }],
+      items: [{ id: 'A01', stall: 'A', name: 'Nasi Goreng Spesial', price: 15000, prepMinutes: 10, available: true, emoji: '🍳', type: 'makanan' }],
+    });
+    render(<App />);
+    await waitFor(() => expect(loadCatalog).toHaveBeenCalledTimes(1));
+    const onChange = subscribeCatalog.mock.calls[0][0];
+    onChange({ eventType: 'UPDATE', table: 'menu_items' });
+    await waitFor(() => expect(loadCatalog).toHaveBeenCalledTimes(2));
   });
 });
 

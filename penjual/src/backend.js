@@ -203,7 +203,7 @@ export const fetchTodayOrders = async (stallId, date = new Date()) => {
 };
 
 // Nilai filter realtime memakai sintaks PostgREST; kutip bila ada karakter khusus.
-const realtimeFilterValue = (value) => (/^[A-Za-z0-9_-]+$/.test(value)
+export const realtimeFilterValue = (value) => (/^[A-Za-z0-9_-]+$/.test(value)
   ? value
   : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
 
@@ -220,6 +220,31 @@ export const subscribeStallOrders = (stallId, onChange, onStatus) => {
     )
     .subscribe((status) => onStatus?.(status));
 
+  return () => { backend.removeChannel(channel); };
+};
+
+const uniqueTopic = (prefix) => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+
+// Perubahan katalog kantin (nama/antrean/menu) dari dashboard admin atau perangkat lain.
+export const subscribeStallData = (stallId, onChange, onStatus) => {
+  const stall = String(stallId || '').trim();
+  if (!stall) throw new Error('Akun penjual belum terhubung ke kantin.');
+  const channel = backend
+    .channel(uniqueTopic('stall-data'))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'stalls', filter: `id=eq.${realtimeFilterValue(stall)}` }, (payload) => onChange?.(payload))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items', filter: `stall=eq.${realtimeFilterValue(stall)}` }, (payload) => onChange?.(payload))
+    .subscribe((status) => onStatus?.(status));
+  return () => { backend.removeChannel(channel); };
+};
+
+// Perubahan profil penjual sendiri (mis. admin memindahkan akun ke kantin lain).
+export const subscribeSellerProfile = (userId, onChange) => {
+  const id = String(userId || '').trim();
+  if (!id) return () => {};
+  const channel = backend
+    .channel(uniqueTopic('seller-profile'))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles', filter: `user_id=eq.${realtimeFilterValue(id)}` }, (payload) => onChange?.(payload))
+    .subscribe();
   return () => { backend.removeChannel(channel); };
 };
 

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { applyCatalog, assetUrl, getItem, getStall, menuItems, money, orderStatusMeta, paymentMethods, safeParse, safeStore, stalls } from './data.js';
 import { buildStatusShareUrl, canResumePayment, paymentStatusLabel, resolveShareBaseUrl, statusActionLabel } from './order-utils.js';
-import { DEMO_MODE, clearReceipts, createOrders, ensureSession, fetchOrders, fetchPayment, getOrderStatus, getReceipt, loadCatalog, resetSession, saveRating as saveRatingRemote, startMidtransPayment, subscribeOrders } from './backend.js';
+import { DEMO_MODE, clearReceipts, createOrders, ensureSession, fetchOrders, fetchPayment, getOrderStatus, getReceipt, loadCatalog, resetSession, saveRating as saveRatingRemote, startMidtransPayment, subscribeCatalog, subscribeOrders } from './backend.js';
 import './style.css';
 
 const STORAGE = {
@@ -558,11 +558,29 @@ export function App() {
     // Mode demo tidak pernah menghubungi database; katalog lokal sudah cukup.
     if (DEMO_MODE || !online) return undefined;
     let active = true;
-    loadCatalog().then(({ stalls: remoteStalls, items: remoteItems }) => {
+    let timer = null;
+    const refresh = () => {
+      loadCatalog().then(({ stalls: remoteStalls, items: remoteItems }) => {
+        if (!active) return;
+        if (applyCatalog(remoteStalls, remoteItems)) setCatalogVersion((value) => value + 1);
+      }).catch(() => { /* Katalog lokal tetap dipakai saat offline. */ });
+    };
+    // Banyak event realtime berdekatan cukup memicu satu fetch.
+    const schedule = () => {
       if (!active) return;
-      if (applyCatalog(remoteStalls, remoteItems)) setCatalogVersion((value) => value + 1);
-    }).catch(() => { /* Katalog lokal tetap dipakai saat offline. */ });
-    return () => { active = false; };
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = null; refresh(); }, 300);
+    };
+    refresh();
+    const unsubscribe = subscribeCatalog(schedule);
+    // Fallback saat realtime tidak tersedia: segarkan ketika tab kembali fokus.
+    window.addEventListener('focus', schedule);
+    return () => {
+      active = false;
+      if (timer) window.clearTimeout(timer);
+      unsubscribe();
+      window.removeEventListener('focus', schedule);
+    };
   }, [online]);
 
   useEffect(() => {

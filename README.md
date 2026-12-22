@@ -54,6 +54,7 @@ React 19 + Vite · Supabase (Postgres + RLS, Realtime, Auth, Edge Functions) · 
 ```
 src/        aplikasi pembeli (PWA)
 penjual/    aplikasi penjual
+admin/      dashboard operator (lokal, service key hanya di server)
 supabase/   skema SQL, seed, Edge Function pembayaran
 src-tauri/  pembungkus Android pembeli (Tauri)
 assets/     screenshot dokumentasi
@@ -85,6 +86,18 @@ npm run lint    # ESLint
 ```
 
 Untuk tautan struk yang dibagikan dari APK, set `VITE_PUBLIC_APP_URL` ke URL deployment publik (lihat `.env.example`).
+
+## Dashboard admin
+
+Dashboard operator untuk mengelola kantin, akun penjual, dan memantau alur pesanan sebagai diagram node.
+
+```bash
+cd admin
+npm install
+npm run dev        # http://127.0.0.1:8787
+```
+
+Isi `admin/.env` dari `admin/.env.example`. Service role key hanya dibaca server lokal dan tidak pernah dikirim ke browser. Detail deployment ada di [`admin/README.md`](admin/README.md).
 
 ## Backend dan pembayaran
 

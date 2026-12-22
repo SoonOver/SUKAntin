@@ -10,6 +10,9 @@ export default defineConfig({
     globals: true,
     setupFiles: './tests/setup.js',
     css: false,
+    // Suite paralel + jsdom berat; 5 detik bawaan mudah terlampaui di mesin lambat.
+    testTimeout: 20000,
+    hookTimeout: 20000,
     include: ['tests/**/*.test.{js,jsx}'],
   },
 });

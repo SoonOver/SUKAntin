@@ -10,6 +10,7 @@ export default [
     ignores: [
       'dist',
       'penjual/dist',
+      'admin/dist',
       'node_modules',
       'penjual/node_modules',
       'src-tauri',
@@ -19,7 +20,7 @@ export default [
   },
   js.configs.recommended,
   {
-    files: ['src/**/*.{js,jsx}', 'penjual/src/**/*.{js,jsx}', 'tests/**/*.{js,jsx}'],
+    files: ['src/**/*.{js,jsx}', 'penjual/src/**/*.{js,jsx}', 'admin/src/**/*.{js,jsx}', 'tests/**/*.{js,jsx}'],
     ...reactHooksRecommended,
     languageOptions: {
       ecmaVersion: 'latest',

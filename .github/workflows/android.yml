@@ -167,6 +167,9 @@ jobs:
           PY
 
       - name: Build APK (release, per ABI)
+        env:
+          # APK selalu build penuh (Supabase). Demo hanya untuk GitHub Pages.
+          VITE_DEMO_MODE: '0'
         run: npx tauri android build --apk --split-per-abi
 
       - name: Upload APK

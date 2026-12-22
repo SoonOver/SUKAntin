@@ -37,21 +37,16 @@ jobs:
             package-lock.json
             penjual/package-lock.json
 
-      - name: Build pembeli
-        env:
-          # Demo murni: build GitHub Pages tidak boleh menghubungi database.
-          VITE_DEMO_MODE: '1'
+      - name: Build pembeli (demo)
         run: |
           npm ci
-          npm run build -- --base=/SUKAntin/
+          npm run build:demo -- --base=/SUKAntin/
 
-      - name: Build penjual
+      - name: Build penjual (demo)
         working-directory: penjual
-        env:
-          VITE_DEMO_MODE: '1'
         run: |
           npm ci
-          npm run build -- --base=/SUKAntin/penjual/
+          npm run build:demo -- --base=/SUKAntin/penjual/
 
       - name: Assemble site
         run: |

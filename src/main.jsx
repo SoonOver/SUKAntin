@@ -94,6 +94,8 @@ const orderErrorMessage = (error) => {
   if (text.includes('MEJA_TIDAK_VALID')) return 'Nomor meja tidak valid.';
   if (text.includes('TERLALU_BANYAK_PERMINTAAN')) return 'Terlalu banyak pesanan dalam waktu singkat. Tunggu sebentar lalu coba lagi.';
   if (text.includes('TIDAK_TERAUTENTIKASI') || text.includes('SESI_TIDAK_TERSEDIA')) return 'Sesi belum siap. Periksa koneksi lalu coba lagi.';
+  if (/anonymous.*(disabled|not allowed)|anonymous sign-ins are disabled/i.test(text)) return 'Login anonim belum diaktifkan di server. Hubungi admin kantin.';
+  if (/does not exist|schema cache|could not find the function/i.test(text)) return 'Backend SUKAntin belum dikonfigurasi. Hubungi admin kantin.';
   if (/failed to fetch|networkerror|load failed|offline/i.test(text)) return 'Tidak ada koneksi. Periksa jaringan lalu coba lagi.';
   return 'Pesanan gagal dibuat. Periksa koneksi lalu coba lagi.';
 };
@@ -220,7 +222,7 @@ function BottomNavigation({ active, count, onNavigate }) {
     <nav className="bottom-nav" aria-label="Navigasi utama">
       {links.map(({ id, title, Icon }) => (
         <button key={id} type="button" className={active === id ? 'active' : ''} onClick={() => onNavigate(id)} aria-current={active === id ? 'page' : undefined}>
-          <span className="nav-icon-wrap"><Icon size={21} strokeWidth={active === id ? 2.5 : 2} />{id === 'cart' && count > 0 && <i className="nav-count">{count > 99 ? '99+' : count}</i>}</span>
+          <span className="nav-icon-wrap"><Icon size={21} strokeWidth={active === id ? 2.5 : 2} />{id === 'cart' && count > 0 && <i className="nav-count" key={count}>{count > 99 ? '99+' : count}</i>}</span>
           <span>{title}</span>
         </button>
       ))}

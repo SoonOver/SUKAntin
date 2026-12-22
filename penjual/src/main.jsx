@@ -989,7 +989,7 @@ function Dashboard({ profile, onLogout, loggingOut, demo = false }) {
               >
                 <span className="nav-icon-wrap">
                   <Icon size={20} strokeWidth={active ? 2.4 : 2} />
-                  {item.id === 'masuk' && counts.masuk > 0 && <i className="nav-count">{counts.masuk > 99 ? '99+' : counts.masuk}</i>}
+                  {item.id === 'masuk' && counts.masuk > 0 && <i className="nav-count" key={counts.masuk}>{counts.masuk > 99 ? '99+' : counts.masuk}</i>}
                 </span>
                 {item.label}
               </button>

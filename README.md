@@ -64,15 +64,18 @@ assets/     screenshot dokumentasi
 
 ```bash
 npm install
-npm run dev            # pembeli  -> http://localhost:5173
+npm run dev            # pembeli penuh (Supabase) -> http://localhost:5173
+npm run dev:demo       # pembeli demo (tanpa database)
 
 cd penjual
 npm install
-npm run dev            # penjual  -> http://localhost:5174
+npm run dev            # penjual penuh (Supabase) -> http://localhost:5174
+npm run dev:demo       # penjual demo (data contoh)
 ```
 
-Build produksi: `npm run build` (atau `cd penjual && npm run build`).
-Untuk build demo tanpa database: `VITE_DEMO_MODE=1 npm run build`.
+Build penuh: `npm run build`. Build demo tanpa database: `npm run build:demo` (memakai `.env.demo`). APK Android selalu dibangun sebagai versi penuh oleh `android.yml`; demo hanya dipakai untuk GitHub Pages.
+
+Aplikasi penuh membutuhkan proyek Supabase yang sudah menerapkan `supabase/schema.sql` + `seed.sql`, mengaktifkan anonymous sign-in, akun penjual dengan profil (`role='penjual'`, `stall_id`), dan Edge Function Midtrans. Tanpa itu aplikasi tetap terbuka, tetapi pembuatan pesanan dan login penjual akan gagal.
 
 Test dan lint (dari root):
 

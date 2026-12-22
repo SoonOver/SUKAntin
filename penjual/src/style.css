@@ -674,6 +674,63 @@ button, a { touch-action: manipulation; }
   .va-number strong { font-size: 15px; }
 }
 
+/* ============================================================
+   Motion (MOTION 2): umpan balik navigasi, sentuhan, dan daftar.
+   Tujuan tiap animasi ditulis di komentarnya. Semua gerak
+   non-esensial dimatikan oleh prefers-reduced-motion di bawah.
+   ============================================================ */
+:root {
+  --motion-fast: 120ms;
+  --motion-base: 220ms;
+  --motion-slow: 320ms;
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+}
+
+/* Layar baru masuk: menandakan perpindahan halaman. */
+.page-scroll { animation: page-enter var(--motion-base) var(--ease-out); }
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Tekan tombol: konfirmasi sentuhan sebelum aksi async selesai. */
+button:not(:disabled), [role="button"] { transition: transform var(--motion-fast) ease, filter var(--motion-fast) ease; }
+button:not(:disabled):active, [role="button"]:active { transform: scale(.97); }
+
+/* Badge keranjang: menarik perhatian saat jumlah berubah (key={count}). */
+.nav-count { animation: badge-pop var(--motion-slow) var(--ease-spring); }
+@keyframes badge-pop {
+  from { transform: scale(.4); }
+  60% { transform: scale(1.18); }
+  to { transform: scale(1); }
+}
+
+/* Bar keranjang cepat: muncul dari bawah saat ada item baru. */
+.quick-cart-bar { animation: rise-in var(--motion-base) var(--ease-out); }
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Kartu daftar: stagger singkat membantu urutan baca, bukan dekorasi.
+   backwards (bukan both) agar transform :active tetap bekerja setelah animasi. */
+.menu-card, .stall-card, .order-card { animation: card-in var(--motion-base) var(--ease-out) backwards; }
+.menu-list > :nth-child(2), .stall-grid > :nth-child(2), .order-card-list > :nth-child(2) { animation-delay: 35ms; }
+.menu-list > :nth-child(3), .stall-grid > :nth-child(3), .order-card-list > :nth-child(3) { animation-delay: 70ms; }
+.menu-list > :nth-child(4), .order-card-list > :nth-child(4) { animation-delay: 105ms; }
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Progres status: titik yang sudah dilalui muncul sekali. */
+.timeline-step.done .timeline-dot { animation: dot-pop var(--motion-base) var(--ease-spring); }
+@keyframes dot-pop {
+  from { transform: scale(.55); }
+  to { transform: scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
@@ -842,3 +899,12 @@ button, a { touch-action: manipulation; }
 .seller-menu-row { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid #eadfd6; border-radius: 14px; padding: 10px 12px; }
 .seller-menu-row .seller-line-copy { flex: 1; min-width: 0; }
 .seller-menu-toggle { padding: 7px 10px; font-size: 12px; white-space: nowrap; }
+
+/* Motion khusus penjual: daftar pesanan dan tab aktif. */
+.seller-order-card, .seller-menu-row, .seller-stat { animation: card-in var(--motion-base) var(--ease-out) backwards; }
+.seller-order-list > :nth-child(2) { animation-delay: 35ms; }
+.seller-order-list > :nth-child(3) { animation-delay: 70ms; }
+.seller-list-section { animation: page-enter var(--motion-base) var(--ease-out); }
+.seller-nav button.active .nav-icon-wrap { animation: badge-pop var(--motion-slow) var(--ease-spring); }
+.seller-login-hero, .seller-login-form { animation: rise-in var(--motion-base) var(--ease-out) backwards; }
+.seller-login-form { animation-delay: 45ms; }

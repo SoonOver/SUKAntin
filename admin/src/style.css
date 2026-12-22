@@ -239,6 +239,17 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .form-submit { width: auto; margin-top: 0; padding: 0 18px; }
 
+.form-grid select { height: 36px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; font-size: 12px; }
+.drawer-scrim.is-center { align-items: center; justify-content: center; }
+.modal-card { width: min(420px, calc(100% - 32px)); padding: 22px; border-radius: 16px; background: var(--paper); box-shadow: var(--shadow); animation: drawer-in 180ms ease-out; }
+.modal-icon { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 10px; border-radius: 12px; background: #e9f5ec; color: var(--ok); }
+.modal-card h2 { margin: 0 0 4px; font-size: 18px; }
+.modal-card p { margin: 0; color: var(--muted); font-size: 12px; }
+.credential-list { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; margin: 14px 0; font-size: 12px; }
+.credential-list dt { color: var(--muted); font-weight: 700; }
+.credential-list dd { margin: 0; word-break: break-all; }
+.credential-list code { padding: 1px 5px; border-radius: 5px; background: #f4ece4; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
 @media (max-width: 640px) {
   .form-grid { grid-template-columns: 1fr; }
 }

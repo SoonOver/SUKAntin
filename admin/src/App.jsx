@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AppShell } from './components/AppShell.jsx';
 import { api } from './lib/api.js';
+import { Accounts } from './pages/Accounts.jsx';
 import { Canteens } from './pages/Canteens.jsx';
 import { Login } from './pages/Login.jsx';
 import { Overview } from './pages/Overview.jsx';
@@ -22,6 +23,7 @@ export function App() {
   const renderPage = () => {
     if (page === 'overview') return <Overview />;
     if (page === 'canteens') return <Canteens />;
+    if (page === 'accounts') return <Accounts />;
     return (
       <section className="admin-page">
         <h1>{TITLES[page] || 'Ringkasan'}</h1>

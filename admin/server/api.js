@@ -1,0 +1,43 @@
+import express from 'express';
+
+const wrap = (handler) => async (req, res) => {
+  try {
+    await handler(req, res);
+  } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500;
+    const code = typeof error?.code === 'string' && error.code ? error.code : 'SERVER_ERROR';
+    if (status >= 500) console.error('admin api:', error instanceof Error ? error.message : String(error));
+    res.status(status).json({ error: code });
+  }
+};
+
+export const createApi = ({ store, auth }) => {
+  const router = express.Router();
+  router.post('/login', auth.login);
+  router.post('/logout', auth.logout);
+
+  router.use('/admin', auth.requireAuth);
+
+  router.get('/admin/overview', wrap(async (req, res) => {
+    res.json({ data: await store.overview() });
+  }));
+  router.get('/admin/kantin', wrap(async (req, res) => {
+    res.json({ data: await store.canteens() });
+  }));
+  router.get('/admin/akun', wrap(async (req, res) => {
+    res.json({ data: await store.accounts() });
+  }));
+  router.get('/admin/pesanan', wrap(async (req, res) => {
+    res.json({ data: await store.orders(req.query) });
+  }));
+  router.get('/admin/pesanan/:id', wrap(async (req, res) => {
+    const detail = await store.orderDetail(req.params.id);
+    if (!detail) {
+      res.status(404).json({ error: 'PESANAN_TIDAK_ADA' });
+      return;
+    }
+    res.json({ data: detail });
+  }));
+
+  return router;
+};

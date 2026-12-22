@@ -42,6 +42,10 @@ export default [
     languageOptions: { globals: { ...globals.serviceworker, ...globals.browser } },
   },
   {
+    files: ['admin/server/**/*.js'],
+    languageOptions: { globals: { ...globals.node } },
+  },
+  {
     files: ['tests/**/*.{js,jsx}', '*.config.js'],
     languageOptions: { globals: { ...globals.node } },
   },

@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   // penjual punya node_modules sendiri; pakai satu salinan React untuk semua test.
-  resolve: { dedupe: ['react', 'react-dom'] },
+  resolve: { dedupe: ['react', 'react-dom', 'express'] },
   test: {
     environment: 'jsdom',
     globals: true,
